@@ -51,6 +51,7 @@ const formatGeneratedAt = (value) => {
 
 export default function RecommendationResults({
   campaign,
+  campaignAvailable = true,
   recommendation,
   model,
   recommendationStyle,
@@ -60,6 +61,7 @@ export default function RecommendationResults({
   notice,
   onChangeStyle,
   onRegenerate,
+  modelSelector,
   onSaveDraft,
   onApprove,
 }) {
@@ -69,6 +71,10 @@ export default function RecommendationResults({
   const editPath = ROUTES.campaignEdit.replace(":id", campaign.id);
   // The backend returns the currently enabled admin-configured sections in display order.
   const sections = Array.isArray(recommendation.sections) ? recommendation.sections : [];
+  const collectionPath = campaignAvailable && recommendation.id && reviewStatus === "approved" &&
+    recommendation.savedInHistory
+    ? `${ROUTES.dataEnrichment}?recommendationId=${encodeURIComponent(recommendation.id)}`
+    : null;
   const [searchParams] = useSearchParams();
   const activeIndex = sections.findIndex((section) => section.id === searchParams.get("section"));
   const activeSection = sections[activeIndex];
@@ -102,6 +108,9 @@ export default function RecommendationResults({
         </div>
 
         <RecommendationSection section={activeSection} />
+        {activeSection.id === "leadSignals" && collectionPath && (
+          <div><Button to={collectionPath} variant="accent" size="sm" icon={Search}>Use in Data &amp; Enrichment</Button></div>
+        )}
 
         {(previous || next) && (
           <nav className="air-detail__navigation" aria-label="Browse recommendation sections">
@@ -132,7 +141,10 @@ export default function RecommendationResults({
           <p>{campaign.name} · {recommendation.mode === "fallback" ? "Rules-based plan" : recommendation.model?.providerModel || selectedModel?.name || "AI model"} · {generatedStyleLabel} style · Generated {formatGeneratedAt(recommendation.generatedAt)}</p>
         </div>
         <div className="air-results__actions">
-          <Button variant="outline" size="sm" to={editPath} icon={Settings2}>Edit campaign</Button>
+          {collectionPath && <Button to={collectionPath} variant="outline" size="sm" icon={Search}>Use in Data &amp; Enrichment</Button>}
+          {campaignAvailable && <Button variant="outline" size="sm" to={editPath} icon={Settings2}>Edit campaign</Button>}
+          {campaignAvailable && (
+          <>
           <div className="air-results__style">
             <RecommendationPicker
               label="Change style"
@@ -142,7 +154,10 @@ export default function RecommendationResults({
               disabled={generating}
             />
           </div>
+          {modelSelector}
           <Button variant="accent" size="sm" icon={RefreshCw} loading={generating} onClick={onRegenerate}>Regenerate</Button>
+          </>
+          )}
         </div>
       </div>
 

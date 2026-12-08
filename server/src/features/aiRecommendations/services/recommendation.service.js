@@ -6,7 +6,8 @@ import { AIRecommendation } from "../models/aiRecommendation.model.js";
 import { RECOMMENDATION_MODELS, RECOMMENDATION_STATUS } from "../constants/recommendation.constants.js";
 import { buildCampaignContext, assertCampaignReady } from "./context/campaignContext.service.js";
 import { buildRecommendationPrompts } from "./context/promptBuilder.service.js";
-import { generateWithSelectedProvider } from "./providers/aiProvider.service.js";
+import { generateWithSelectedProvider, selectGeminiModels } from "./providers/aiProvider.service.js";
+import { getGeminiModels } from "./admin/geminiModels.service.js";
 import { normalizeRecommendationOutput, parseJsonObject } from "./recommendationOutput.service.js";
 import { getOrCreateRecommendationConfig } from "./admin/recommendationConfig.service.js";
 
@@ -15,6 +16,8 @@ export function serializeRecommendation(document) {
   result.id = String(result._id);
   result.campaignId = String(result.campaignId);
   result.reviewStatus = result.status;
+  result.savedInHistory = !result.hiddenFromHistoryAt &&
+    [RECOMMENDATION_STATUS.DRAFT, RECOMMENDATION_STATUS.APPROVED].includes(result.status);
   result.generatedAt = result.createdAt;
   result.mode = result.provider === "rules" ? "fallback" : "live";
   if (result.mode === "fallback") {
@@ -38,14 +41,14 @@ export function serializeRecommendation(document) {
   delete result._id;
   delete result.__v;
   delete result.userId;
+  delete result.hiddenFromHistoryAt;
   return result;
 }
 
 const pendingGenerations = new Map();
-let geminiCooldown = null;
 
 export async function generateCampaignRecommendation(userId, input) {
-  const key = JSON.stringify([String(userId), input.campaignId, input.model, input.recommendationStyle, input.previousRecommendationId]);
+  const key = JSON.stringify([String(userId), input.campaignId, input.model, input.geminiModel ?? "auto", input.recommendationStyle, input.previousRecommendationId]);
   const pending = pendingGenerations.get(key);
   if (pending) return pending;
 
@@ -104,6 +107,8 @@ async function createCampaignRecommendation(userId, input, attempt) {
     buildCampaignContext(campaign, userId),
     getOrCreateRecommendationConfig(),
   ]);
+  const models = selectGeminiModels(getGeminiModels(config), input.geminiModel);
+  attempt.model = models[0];
 
   const enabledSections = config.sections
     .filter((section) => section.enabled)
@@ -119,12 +124,6 @@ async function createCampaignRecommendation(userId, input, attempt) {
   }
 
   const startedAt = Date.now();
-  if (geminiCooldown && startedAt < geminiCooldown.retryAt) {
-    const error = new ApiError(geminiCooldown.status, geminiCooldown.message);
-    error.retryAfter = String(Math.ceil((geminiCooldown.retryAt - startedAt) / 1000));
-    throw error;
-  }
-
   const exampleFile = config.exampleFile;
   if (!exampleFile?.uri || !(exampleFile.expiresAt > new Date(startedAt + env.ai.requestTimeoutMs))) {
     throw new ApiError(503, "The Gemini campaign examples file is unavailable. Ask an administrator to run the examples refresh.");
@@ -139,22 +138,14 @@ async function createCampaignRecommendation(userId, input, attempt) {
 
   let providerResult;
   try {
-    providerResult = await generateWithSelectedProvider({ modelKey: input.model, ...prompts, exampleFile });
-    geminiCooldown = null;
+    providerResult = await generateWithSelectedProvider({ modelKey: input.model, models, ...prompts, exampleFile });
     attempt.providerStatus = 200;
     attempt.model = providerResult.providerModel;
     attempt.totalTokens = providerResult.totalTokens;
   } catch (error) {
     attempt.providerStatus = error.providerStatus;
     attempt.totalTokens = error.totalTokens;
-    if ([429, 503, 504].includes(error.statusCode) && error.fallbackReason !== "not_configured") {
-      error.retryAfter ??= "30";
-      geminiCooldown = {
-        status: error.statusCode,
-        message: error.message,
-        retryAt: Date.now() + Number(error.retryAfter) * 1000,
-      };
-    }
+    attempt.model = error.providerModel ?? attempt.model;
     throw error;
   }
 
@@ -183,6 +174,7 @@ async function createCampaignRecommendation(userId, input, attempt) {
     modelId: input.model,
     provider: providerResult.provider,
     providerModel: providerResult.providerModel,
+    campaignName: campaign.name,
     recommendationStyle: input.recommendationStyle,
     contextMetadata: {
       configVersion: config.version,
@@ -201,26 +193,80 @@ async function createCampaignRecommendation(userId, input, attempt) {
   return serializeRecommendation(recommendation);
 }
 
-export async function listUserRecommendations(userId, { campaignId, page, limit }) {
+const savedHistoryFilter = {
+  status: { $in: [RECOMMENDATION_STATUS.DRAFT, RECOMMENDATION_STATUS.APPROVED] },
+  hiddenFromHistoryAt: null,
+};
+
+const collectionRecommendationFilter = {
+  ...savedHistoryFilter,
+  status: RECOMMENDATION_STATUS.APPROVED,
+};
+
+export async function listCollectionCampaigns(userId) {
+  const plans = await AIRecommendation.find({ userId, ...collectionRecommendationFilter })
+    .select("campaignId overview sections targetAudience keywords").sort({ createdAt: -1, _id: -1 }).lean();
+  const latestByCampaign = new Map();
+  for (const { campaignId, ...plan } of plans) {
+    const id = String(campaignId);
+    if (!latestByCampaign.has(id)) latestByCampaign.set(id, plan);
+  }
+  const campaigns = await Campaign.find({ userId, _id: { $in: [...latestByCampaign.keys()] } })
+    .select("name audience interests targetLocations").sort({ name: 1, _id: 1 }).lean();
+  return campaigns.map(({ _id, ...campaign }) => {
+    const id = String(_id);
+    const { overview, sections, targetAudience, keywords } = latestByCampaign.get(id);
+    return { ...campaign, id, recommendation: { overview, sections, targetAudience, keywords } };
+  });
+}
+
+export async function assertCollectionRecommendation(userId, campaignId) {
+  if (!await AIRecommendation.exists({ userId, campaignId, ...collectionRecommendationFilter })) {
+    throw ApiError.badRequest("Approve and save an AI recommendation before starting a collection for this campaign.");
+  }
+}
+
+export async function listUserRecommendations(userId, { campaignId, page, limit, purpose }) {
   const filter = {
     userId,
     ...(campaignId ? { campaignId } : {}),
+    ...(purpose === "history" ? savedHistoryFilter : {}),
+    ...(purpose === "collection" ? collectionRecommendationFilter : {}),
   };
 
   const [documents, total] = await Promise.all([
     AIRecommendation.find(filter)
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(limit),
     AIRecommendation.countDocuments(filter),
   ]);
 
+  const recommendations = documents.map(serializeRecommendation);
+  if (purpose === "history" && recommendations.some(({ campaignName }) => !campaignName)) {
+    const campaignIds = recommendations.filter(({ campaignName }) => !campaignName).map(({ campaignId }) => campaignId);
+    const campaigns = await Campaign.find({ userId, _id: { $in: campaignIds } }).select("name").lean();
+    const names = new Map(campaigns.map(({ _id, name }) => [String(_id), name]));
+    for (const recommendation of recommendations) {
+      recommendation.campaignName ||= names.get(recommendation.campaignId) || "Campaign unavailable";
+    }
+  }
+
   return {
-    recommendations: documents.map(serializeRecommendation),
+    recommendations,
     total,
     page,
     pages: Math.ceil(total / limit),
   };
+}
+
+export async function removeRecommendationFromHistory(userId, id) {
+  const result = await AIRecommendation.updateOne({
+    _id: id,
+    userId,
+    ...savedHistoryFilter,
+  }, { $set: { hiddenFromHistoryAt: new Date() } });
+  if (!result.matchedCount) throw ApiError.notFound("Saved recommendation not found.");
 }
 
 export async function getUserRecommendation(userId, id) {

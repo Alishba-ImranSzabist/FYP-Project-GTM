@@ -12,6 +12,9 @@ export default function useRecommendationWorkflow() {
   const [campaigns, setCampaigns] = useState([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState("");
   const [model, setModel] = useState("fast");
+  const [geminiModel, setGeminiModel] = useState("auto");
+  const [geminiModels, setGeminiModels] = useState([]);
+  const [modelOptionsError, setModelOptionsError] = useState("");
   const [recommendationStyle, setRecommendationStyle] = useState(DEFAULT_RECOMMENDATION_STYLE);
   const [recommendation, setRecommendation] = useState(null);
   const [reviewStatus, setReviewStatus] = useState("pending");
@@ -58,6 +61,14 @@ export default function useRecommendationWorkflow() {
     loadCampaigns();
   }, [loadCampaigns]);
 
+  useEffect(() => {
+    let active = true;
+    recommendationApiService.models()
+      .then((models) => { if (active) setGeminiModels(models); })
+      .catch(() => { if (active) setModelOptionsError("Model choices could not be loaded. Automatic is still available."); });
+    return () => { active = false; };
+  }, []);
+
   const selectCampaign = useCallback((campaignId) => {
     latestGeneration.current += 1;
     setSelectedCampaignId(campaignId);
@@ -66,6 +77,22 @@ export default function useRecommendationWorkflow() {
     setError("");
     setNotice("");
     setGenerating(false);
+  }, []);
+
+  const openSavedRecommendation = useCallback((item, campaign) => {
+    latestGeneration.current += 1;
+    if (campaign) {
+      setCampaigns((current) => current.some(({ id }) => id === campaign.id) ? current : [...current, campaign]);
+      setSelectedCampaignId(campaign.id);
+    }
+    setModel("fast");
+    setGeminiModel("auto");
+    setRecommendationStyle(item.recommendationStyle || DEFAULT_RECOMMENDATION_STYLE);
+    setRecommendation(item);
+    setReviewStatus(item.reviewStatus || item.status);
+    setGenerating(false);
+    setError("");
+    setNotice("");
   }, []);
 
   const selectModel = useCallback((nextModel) => {
@@ -101,6 +128,7 @@ export default function useRecommendationWorkflow() {
       const data = await recommendationApiService.generate({
         campaign: selectedCampaign,
         model,
+        geminiModel,
         recommendationStyle,
         previousRecommendationId: recommendation?.id,
       });
@@ -116,16 +144,16 @@ export default function useRecommendationWorkflow() {
       return true;
     } catch (err) {
       if (requestId === latestGeneration.current) {
-        const unavailable = [502, 503, 504].includes(err.status);
+        const unavailable = [429, 502, 503, 504].includes(err.status);
         setError(unavailable && recommendation
-          ? "A new plan could not be generated. Your current plan is still available."
+          ? `${err.message} Your current plan is still available.`
           : err.message || "Recommendations could not be generated. Please try again.");
       }
       return false;
     } finally {
       if (requestId === latestGeneration.current) setGenerating(false);
     }
-  }, [model, recommendation?.id, recommendationStyle, selectedCampaign]);
+  }, [geminiModel, model, recommendation?.id, recommendationStyle, selectedCampaign]);
 
   const saveDraft = useCallback(async () => {
     if (!recommendation?.id || reviewStatus === "approved" || reviewStatus === "draft") return false;
@@ -168,6 +196,10 @@ export default function useRecommendationWorkflow() {
     selectedCampaign,
     selectedCampaignId,
     model,
+    geminiModel,
+    geminiModels,
+    setGeminiModel,
+    modelOptionsError,
     recommendationStyle,
     recommendation,
     reviewStatus,
@@ -177,6 +209,7 @@ export default function useRecommendationWorkflow() {
     error,
     notice,
     selectCampaign,
+    openSavedRecommendation,
     selectModel,
     selectRecommendationStyle,
     generate,

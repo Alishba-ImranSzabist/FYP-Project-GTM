@@ -1,0 +1,5 @@
+.de-toggle{width:42px;height:24px;flex:none;padding:3px;border:0;border-radius:999px;background:var(--color-charcoal-200);transition:background var(--motion-fast),box-shadow var(--motion-fast);box-shadow:0 1px 3px rgb(0 0 0 / 0.1)}
+.de-toggle span{display:block;width:18px;height:18px;border-radius:50%;background:white;box-shadow:0 1px 3px rgb(0 0 0 / 0.2);transition:transform var(--motion-fast),box-shadow var(--motion-fast)}
+.de-toggle.is-on{background:var(--color-primary);box-shadow:0 0 0 1px var(--color-primary)}
+.de-toggle.is-on span{transform:translateX(18px);box-shadow:0 2px 4px rgb(0 0 0 / 0.2)}
+.de-toggle:disabled { opacity: .6; cursor: not-allowed; }

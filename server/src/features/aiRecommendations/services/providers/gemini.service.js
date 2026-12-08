@@ -21,11 +21,23 @@ function providerError(response, payload, model) {
   console.warn("[Gemini] Request rejected", { model, status, reason, quotaIds: quota?.map((item) => item.quotaId) });
 
   if (status === 429) {
-    const error = ApiError.tooManyRequests("Gemini quota or rate limit reached. Check the Gemini project's quota and try again when it resets.");
+    const projectLimit = details.some((detail) =>
+      /^(?:BILLING_DISABLED|BILLING_NOT_ACTIVE|SPEND_CAP_EXCEEDED|PROJECT_QUOTA_EXCEEDED)$/.test(detail?.reason)
+    ) || quota?.some((item) =>
+      item.quotaDimensions?.model === "global" ||
+      /SpendCap/i.test(item.quotaId ?? "")
+    );
+    const error = ApiError.tooManyRequests(projectLimit
+      ? "The Gemini project has reached a shared quota or billing limit. Check the project's limits before retrying."
+      : "This Gemini model has reached a quota or rate limit. Try Automatic or wait for the quota to reset.");
+    if (projectLimit) error.fallbackReason = "project_quota";
     return withRetryHint(error, response, details);
   }
   if (status === 503) {
     return withRetryHint(new ApiError(503, "Gemini is temporarily overloaded. Try again shortly."), response, details);
+  }
+  if (status === 504) {
+    return withRetryHint(new ApiError(504, "Gemini took too long to respond. Please try again."), response, details);
   }
   if (status === 404) {
     return new ApiError(502, "Gemini could not find the configured model or reference file. Ask an administrator to check GEMINI_MODEL and the examples refresh.");
@@ -36,9 +48,16 @@ function providerError(response, payload, model) {
   return new ApiError(502, "Gemini could not process the recommendation. Try again or contact an administrator.");
 }
 
-export async function generateWithGemini({ systemPrompt, userPrompt, exampleFile }) {
+export async function generateWithGemini({
+  systemPrompt,
+  userPrompt,
+  exampleFile,
+  providerModel = env.ai.geminiModel,
+  timeoutMs = env.ai.requestTimeoutMs,
+  unavailableRetries = 2,
+}) {
   const apiKey = env.ai.geminiApiKey;
-  const model = env.ai.geminiModel.replace(/^models\//, "");
+  const model = providerModel.replace(/^models\//, "");
 
   if (!apiKey) {
     const error = new ApiError(503, "Gemini is not configured. Ask an administrator to check the Gemini configuration.");
@@ -70,8 +89,8 @@ export async function generateWithGemini({ systemPrompt, userPrompt, exampleFile
 
   let response;
   let payload;
-  const signal = AbortSignal.timeout(env.ai.requestTimeoutMs);
-  const deadline = Date.now() + env.ai.requestTimeoutMs;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const deadline = Date.now() + timeoutMs;
   try {
     for (let attempt = 0; ; attempt += 1) {
       response = await fetch(url, {
@@ -84,7 +103,7 @@ export async function generateWithGemini({ systemPrompt, userPrompt, exampleFile
         if (error instanceof SyntaxError) return {};
         throw error;
       });
-      if (response.status !== 503 || attempt >= 2) break;
+      if (response.status !== 503 || attempt >= unavailableRetries) break;
       const unavailable = providerError(response, payload, model);
       const backoffMs = Math.max(Number(unavailable.retryAfter || 0) * 1000, 750 * 2 ** attempt + Math.random() * 250);
       // Leave enough time for the next generation attempt after waiting.

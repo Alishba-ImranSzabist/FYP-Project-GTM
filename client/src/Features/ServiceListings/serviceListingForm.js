@@ -4,7 +4,8 @@ import {
   EXPERIENCE_OPTIONS,
   SERVICE_LIMITS as L,
   STEPS,
-} from "./serviceListingConfig";
+} from "./serviceListingConfig.js";
+import { hasMeaningfulText, isPositiveServiceRate, validServiceLanguages } from "../../utils/wizardValidation.js";
 
 /** Pure, dependency-free form rules. API validation is enforced separately on the server. */
 export const EMPTY_VALUES = Object.freeze({
@@ -64,7 +65,7 @@ export function rateError(value) {
   if (/^(?:(?:PKR|RS\.?|USD|EUR|GBP)\s*)?(?:[$€£]\s*)?0+(?:\.0+)?(?:\s*(?:per\s+\w+|\/\s*\w+))?$/i.test(str)) {
     return "Rate must be greater than zero, or enter 'Negotiable'.";
   }
-  return undefined;
+  return isPositiveServiceRate(str) ? undefined : "Enter a positive rate, price range, or 'Negotiable'.";
 }
 
 function listError(list, maxItems, maxChars, label) {
@@ -96,12 +97,15 @@ const fieldCheck = {
   portfolioLink: (v) => v.portfolioLink.trim() && !validUrl(v.portfolioLink.trim())
     ? "Enter a valid URL starting with https:// or http://" : undefined,
   rate: (v) => rateError(v.rate),
+  languages: (v) => validServiceLanguages(v.languages) ? undefined : "Enter valid language names separated by commas, such as Urdu, English.",
 };
 
 const maxChars = {
   name: L.name, customCategory: L.customCategory, description: L.description,
   portfolioLink: L.portfolioLink, rate: L.rate, languages: L.languages,
 };
+const textFields = { name: 2, description: 10, customCategory: 2 };
+const meaningfulLists = ["keywords", "targetMarket", "locations"];
 
 /** Mode: draft permits an incomplete/invalid *in-progress* portfolio/rate; active requires correct values. */
 function validateFields(fields, values, mode) {
@@ -114,11 +118,17 @@ function validateFields(fields, values, mode) {
     if (!error && field === "keywords") error = listError(values.keywords, L.keywords, L.keyword, "Keyword");
     if (!error && field === "targetMarket") error = listError(values.targetMarket, L.targetMarkets, L.targetMarket, "Target market");
     if (!error && field === "locations") error = listError(values.locations, L.locations, L.location, "Location");
-    if (!error && (mode !== "draft" || !["name", "portfolioLink", "rate"].includes(field))) {
+    if (!error && (mode !== "draft" || !["name", "portfolioLink", "rate", "languages"].includes(field))) {
       error = fieldCheck[field]?.(values, mode === "active");
     }
-    if (!error && mode === "active" && !["category", "name", "description", "keywords", "customCategory"].includes(field)) {
-      // All detail fields are optional; if filled, the validity checks above apply.
+    if (!error && mode === "active" && textFields[field] && !isBlank(values[field]) &&
+        (field !== "customCategory" || values.category === "other") &&
+        !hasMeaningfulText(values[field], textFields[field])) {
+      error = "Enter meaningful text for this field.";
+    }
+    if (!error && mode === "active" && meaningfulLists.includes(field) &&
+        values[field].some((entry) => !hasMeaningfulText(entry))) {
+      error = "Remove entries that lack meaningful text.";
     }
     if (error) errors[field] = error;
   }

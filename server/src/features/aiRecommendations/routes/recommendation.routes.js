@@ -3,6 +3,9 @@ import { protect, authorize } from "../../../middleware/authMiddleware.js";
 import { validate } from "../../../middleware/validate.js";
 import { USER_ROLES } from "../../users/user.model.js";
 import * as controller from "../controllers/recommendation.controller.js";
+import { sendSuccess } from "../../../utils/response.js";
+import { getOrCreateRecommendationConfig } from "../services/admin/recommendationConfig.service.js";
+import { getGeminiModels } from "../services/admin/geminiModels.service.js";
 import {
   generateRecommendationSchema,
   recommendationIdParamsSchema,
@@ -13,6 +16,11 @@ import {
 const router = Router();
 
 const businessOnly = [protect, authorize(USER_ROLES.BUSINESS)];
+
+router.get("/models", ...businessOnly, async (_req, res) => {
+  const models = getGeminiModels(await getOrCreateRecommendationConfig());
+  sendSuccess(res, models.filter(({ enabled }) => enabled).map(({ id }) => id));
+});
 
 router.get(
   "/",
@@ -28,11 +36,20 @@ router.post(
   controller.generate
 );
 
+router.get("/collection-campaigns", ...businessOnly, controller.collectionCampaigns);
+
 router.get(
   "/:id",
   ...businessOnly,
   validate(recommendationIdParamsSchema, "params"),
   controller.getOne
+);
+
+router.delete(
+  "/history/:id",
+  ...businessOnly,
+  validate(recommendationIdParamsSchema, "params"),
+  controller.removeFromHistory
 );
 
 router.patch(

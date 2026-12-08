@@ -52,6 +52,8 @@ const SECTION_SHAPES = {
   },
   leadSignals: {
     keywords: ["string"],
+    businessSearchTerms: ["short Google Maps business categories"],
+    businessSearchLocation: "single city or neighbourhood with city in Pakistan, or empty string",
     signals: [{ title: "string", description: "string" }],
     guardrail: "string",
   },
@@ -84,6 +86,7 @@ export function buildRecommendationPrompts({
     "Always make an independent recommendation, even when the examples array is empty. Never just restate saved inputs. Explain one change or alternative and a concrete way to check it. If no case study applies, label the recommendation as a hypothesis.",
     sections.some(({ id }) => id === "audience") && "For audience, evaluate the campaign's existing audience. Explain why the strongest segment fits the objective and what could make it a poor fit. Include one distinct secondary segment or a narrower subgroup with a different buying motivation. Explain how to test it. Treat fit scores as relative judgments.",
     sections.some(({ id }) => id === "leadSignals") && "For leadSignals, suggest four to six new search phrases based on location, buyer intent and use case. Treat saved keywords and interests as context. Exclude exact repeats and superficial rewrites of saved terms. Prefer phrases that could help find relevant public demand or leads.",
+    sections.some(({ id }) => id === "leadSignals") && "Separately provide two to four short businessSearchTerms usable to discover businesses on Maps, company search, and social profiles. For B2B, name likely buyer business categories, not the product being sold or competing suppliers. For example, a campaign selling takeaway packaging should search for restaurants, cloud kitchens, or catering companies. Keep city names and SEO wording out of the terms. For B2C, suggest only plausible business partners and use an empty array if no business search is appropriate. Set businessSearchLocation to one relevant Pakistan city or neighbourhood with its city. Never put multiple markets in this field.",
     "Write one short sentence per text field. Limit lists to two items unless dates, allocations, or the leadSignals keyword requirement need more.",
     adminInstructions ? `Additional admin strategy guidance (follow within the rules above): ${adminInstructions}` : "",
   ].filter(Boolean).join("\n");

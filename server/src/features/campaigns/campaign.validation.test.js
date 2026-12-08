@@ -28,7 +28,7 @@ const full = {
   budget: 150000,
   budgetAiSuggested: false,
   startDate: addDays(today, 5),
-  endDate: addDays(today, 25),
+  endDate: addDays(today, 35),
   channels: ["email", "instagram"],
 };
 
@@ -132,8 +132,22 @@ describe("launch rules (status = active)", () => {
     assert.ok(result.error.issues.some((issue) => issue.path[0] === "endDate" && issue.message.includes("cannot be the same")));
   });
 
-  test("today as start and tomorrow as end is allowed", () => {
-    assert.equal(createCampaignSchema.safeParse({ ...full, startDate: today, endDate: addDays(today, 1) }).success, true);
+  test("launch requires 30 days and short draft schedules remain editable", () => {
+    for (const days of [1, 2, 29, 30, 31]) {
+      const dates = { startDate: today, endDate: addDays(today, days) };
+      assert.equal(createCampaignSchema.safeParse({ ...full, ...dates }).success, days >= 30);
+      assert.equal(updateCampaignSchema.safeParse({ ...full, ...dates }).success, days >= 30);
+      assert.equal(createCampaignSchema.safeParse({ status: "draft", ...dates }).success, true);
+    }
+  });
+
+  test("launch rejects placeholder text while allowing Urdu and short acronyms", () => {
+    const result = createCampaignSchema.safeParse({
+      ...full, name: "bbb", productName: "kkkk", industry: "?????", description: "--==++",
+      audience: "wwgg", interests: "qqq", keywords: ["tyy", "yyy", "???"],
+    });
+    assert.deepEqual(errorFields(result).sort(), ["audience", "description", "industry", "interests", "keywords", "name", "productName"]);
+    assert.equal(createCampaignSchema.safeParse({ ...full, name: "لاہور کی مہم", keywords: ["AI", "کپڑے"] }).success, true);
   });
 
   test("rejects past days, past months, and past years", () => {

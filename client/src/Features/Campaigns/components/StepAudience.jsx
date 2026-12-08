@@ -82,7 +82,7 @@ export default function StepAudience({ form, openLocationPicker, locationButtonR
       </div>
 
       <div className="cmp-cell cmp-cell--full">
-        {showMore ? (
+        {showMore || errors.extraNotes ? (
           <FormField
             label="Anything else the AI should know?"
             name="extraNotes"

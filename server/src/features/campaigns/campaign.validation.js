@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hasMeaningfulText, MIN_CAMPAIGN_DAYS, minimumCampaignEndDate } from "../../utils/wizardValidation.js";
 import {
   AUDIENCE_TYPES,
   CAMPAIGN_CHANNELS,
@@ -86,6 +87,11 @@ function checkCampaignRules(campaign, ctx) {
   }
 
   if (campaign.status !== CAMPAIGN_STATUS.ACTIVE) return;
+  if (campaign.startDate && campaign.endDate && isRealDate(campaign.startDate) && isRealDate(campaign.endDate) &&
+    campaign.endDate >= today && campaign.endDate > campaign.startDate &&
+    campaign.endDate < minimumCampaignEndDate(campaign.startDate)) {
+    fail("endDate", `Campaigns must run for at least ${MIN_CAMPAIGN_DAYS} days.`);
+  }
 
   if (!campaign.name || campaign.name.trim().length < 2) {
     fail("name", "Enter a campaign name (2+ characters).");
@@ -93,6 +99,19 @@ function checkCampaignRules(campaign, ctx) {
 
   for (const [field, message] of Object.entries(REQUIRED_TO_LAUNCH)) {
     if (isBlank(campaign[field])) fail(field, message);
+  }
+  for (const [field, minimum] of Object.entries({ name: 2, productName: 2, industry: 2, description: 10, audience: 5, interests: 2, extraNotes: 2 })) {
+    const value = campaign[field];
+    if (value && (field !== "name" || value.length >= 2) && !hasMeaningfulText(value, minimum)) {
+      fail(field, field === "audience"
+        ? "Describe your audience, for example Students or New parents."
+        : "Enter meaningful text for this field.");
+    }
+  }
+  for (const field of ["keywords", "targetLocations", "channels"]) {
+    const list = campaign[field] || [];
+    if (field !== "channels" && list.some((value) => !hasMeaningfulText(value))) fail(field, "Remove entries that lack meaningful text.");
+    if (new Set(list.map((value) => value.toLowerCase())).size !== list.length) fail(field, "Remove duplicate entries.");
   }
 }
 

@@ -21,7 +21,7 @@ function ScoreMeter({ label, score }) {
   );
 }
 
-export default function ModelSelection({ value, onChange, styleValue, onStyleChange }) {
+export default function ModelSelection({ value, onChange, styleValue, onStyleChange, modelSelector, modelOptionsError }) {
   return (
     <div className="air-model-and-style">
       <section className="air-model-section" aria-labelledby="air-model-title">
@@ -29,7 +29,9 @@ export default function ModelSelection({ value, onChange, styleValue, onStyleCha
           <div>
             <span className="air-kicker">STEP 1 · MODEL</span>
             <h2 id="air-model-title">AI model</h2>
-            <p>Campaign recommendations use the Gemini model configured on the server.</p>
+            <p>Automatic tries enabled models in order.</p>
+            {modelSelector}
+            {modelOptionsError && <p role="status">{modelOptionsError}</p>}
           </div>
         </div>
 

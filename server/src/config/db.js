@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { setTimeout as delay } from "node:timers/promises";
 import { env } from "./env.js";
 
 let connectionPromise;
@@ -20,7 +21,18 @@ async function openConnection() {
   ) {
     mongoUri.searchParams.set("authSource", "admin");
   }
-  await mongoose.connect(mongoUri.toString());
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await mongoose.connect(mongoUri.toString());
+      break;
+    } catch (error) {
+      const temporaryDnsFailure = ["querySrv", "queryTxt"].includes(error.syscall) &&
+        ["ECONNREFUSED", "ETIMEOUT", "ESERVFAIL"].includes(error.code);
+      if (!temporaryDnsFailure || attempt >= 3) throw error;
+      console.warn("MongoDB DNS lookup failed temporarily. Retrying connection.");
+      await delay(attempt * 1000);
+    }
+  }
   console.log(
     `MongoDB connected: ${mongoose.connection.host}/${mongoose.connection.name}`,
   );

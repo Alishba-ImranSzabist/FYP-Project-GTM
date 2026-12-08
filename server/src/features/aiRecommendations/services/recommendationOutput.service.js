@@ -195,6 +195,11 @@ function normalizeLeadSignals(section, campaign) {
 
   return {
     keywords,
+    businessSearchTerms: [...new Set(array(section.businessSearchTerms)
+      .filter((term) => typeof term === "string")
+      .map((term) => term.trim())
+      .filter((term) => term.length >= 2 && term.length <= 100 && !/[,\r\n]/.test(term)))].slice(0, 6),
+    businessSearchLocation: text(section.businessSearchLocation, "").slice(0, 120),
     signals: array(section.signals).slice(0, 10).map((item) => ({
       title: text(item.title, "Relevant public signal"),
       description: text(item.description, "Verify relevance before treating this as a lead."),

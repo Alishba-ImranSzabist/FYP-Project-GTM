@@ -1,5 +1,7 @@
 import { Router } from "express";
-import { env } from "../../../config/env.js";
+import { getOrCreateRecommendationConfig } from "../services/admin/recommendationConfig.service.js";
+import { serializeGeminiSettings, updateGeminiModels } from "../services/admin/geminiModels.service.js";
+import { updateGeminiModelsSchema } from "../validators/geminiModels.validation.js";
 import { protect, authorize } from "../../../middleware/authMiddleware.js";
 import { validate } from "../../../middleware/validate.js";
 import { sendSuccess } from "../../../utils/response.js";
@@ -13,13 +15,12 @@ const router = Router();
 
 router.use(protect, authorize(USER_ROLES.ADMIN));
 
-router.get("/model", (_req, res) => {
-  sendSuccess(res, {
-    model: env.ai.geminiModel.replace(/^models\//, ""),
-    credentialsConfigured: Boolean(env.ai.geminiApiKey),
-    maxOutputTokens: env.ai.maxOutputTokens,
-    requestTimeoutMs: env.ai.requestTimeoutMs,
-  });
+router.get("/model", async (_req, res) => {
+  sendSuccess(res, serializeGeminiSettings(await getOrCreateRecommendationConfig()));
+});
+
+router.put("/model", validate(updateGeminiModelsSchema), async (req, res) => {
+  sendSuccess(res, await updateGeminiModels(req.user._id, req.body));
 });
 
 router.get("/usage", async (_req, res) => {
