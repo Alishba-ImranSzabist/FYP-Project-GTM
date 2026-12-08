@@ -1,3 +1,4 @@
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import Button from "../../../Shared_Components/Button";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
@@ -10,11 +11,13 @@ import StepDetails from "../components/StepDetails";
 import StepOffer from "../components/StepOffer";
 import StepReview from "../components/StepReview";
 import useServiceWizard from "../Hooks/useServiceWizard";
-import { STEPS } from "../serviceListingConfig";
+import { SERVICE_LIMITS, STEPS } from "../serviceListingConfig";
 import "../../Auth/Auth.css";
 import "../../Panel/Panel.css";
 import "../../Campaigns/Campaigns.css"; // shared cmp-* styles (cards, wizard, pills)
 import "../ServiceListings.css";
+
+const CampaignLocationPicker = lazy(() => import("../../Campaigns/components/CampaignLocationPicker"));
 
 /**
  * /services/new and /services/:id/edit — the 3-step setup wizard.
@@ -26,6 +29,22 @@ export default function ServiceWizardPage() {
   const navigate = useNavigate();
   const wizard = useServiceWizard(id);
   const config = PANEL_CONFIG[USER_ROLES.serviceProvider];
+  const [locationPickerOpen, setLocationPickerOpen] = useState(false);
+  const locationButtonRef = useRef(null);
+  const headingRef = useRef(null);
+  const restoreLocationFocus = useRef(false);
+
+  useEffect(() => {
+    if (locationPickerOpen || !restoreLocationFocus.current) return;
+    restoreLocationFocus.current = false;
+    const button = locationButtonRef.current;
+    (button && !button.disabled ? button : headingRef.current)?.focus();
+  }, [locationPickerOpen]);
+
+  const closeLocationPicker = () => {
+    restoreLocationFocus.current = true;
+    setLocationPickerOpen(false);
+  };
 
   const handleLogout = async () => {
     await wizard.flushDraft(); // best effort: local cache remains if offline
@@ -48,7 +67,13 @@ export default function ServiceWizardPage() {
       case "offer":
         return <StepOffer form={wizard} />;
       case "details":
-        return <StepDetails form={wizard} />;
+        return (
+          <StepDetails
+            form={wizard}
+            openLocationPicker={() => setLocationPickerOpen(true)}
+            locationButtonRef={locationButtonRef}
+          />
+        );
       default:
         return <StepReview form={wizard} />;
     }
@@ -56,7 +81,28 @@ export default function ServiceWizardPage() {
 
   return (
     <PanelShell config={config} user={user} onLogout={handleLogout}>
-      <div className="cmp-wizard svc-wizard">
+      {locationPickerOpen && (
+        <Suspense fallback={
+          <div>
+            <Button type="button" variant="ghost" size="sm" onClick={closeLocationPicker}>
+              Back to service setup
+            </Button>
+            <p role="status">Loading map…</p>
+          </div>
+        }>
+          <CampaignLocationPicker
+            locations={wizard.values.locations}
+            limits={SERVICE_LIMITS}
+            backLabel="Back to service setup"
+            onBack={closeLocationPicker}
+            onAdd={(location) => {
+              wizard.setValue("locations", [...wizard.values.locations, location]);
+              closeLocationPicker();
+            }}
+          />
+        </Suspense>
+      )}
+      <div className="cmp-wizard svc-wizard" hidden={locationPickerOpen}>
         {wizard.loading ? (
           <section className="pnl-card" aria-busy="true" aria-label="Loading service">
             <span className="prof__skeleton prof__skeleton--title" />
@@ -77,7 +123,7 @@ export default function ServiceWizardPage() {
             <WizardSteps steps={STEPS} current={stepIndex} onSelect={wizard.goTo} />
 
             <div className="pnl__head-text">
-              <h1 className="cmp-wizard__title">{step.title}</h1>
+              <h1 className="cmp-wizard__title" ref={headingRef} tabIndex={-1}>{step.title}</h1>
               <p className="cmp-wizard__intro">{step.intro}</p>
             </div>
 

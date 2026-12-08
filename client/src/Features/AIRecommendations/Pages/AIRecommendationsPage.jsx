@@ -1,5 +1,6 @@
-import { AlertCircle, ArrowLeft, Info, Plus, Sparkles } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useState } from "react";
+import { AlertCircle, ArrowLeft, History, Info, Plus, Sparkles } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import Button from "../../../Shared_Components/Button";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import FormAlert from "../../Auth/components/FormAlert";
@@ -8,7 +9,9 @@ import PanelShell from "../../Panel/components/PanelShell";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import CampaignSelector from "../components/CampaignSelector";
 import ModelSelection from "../components/ModelSelection";
+import GeminiModelSelect from "../components/GeminiModelSelect";
 import RecommendationResults from "../components/RecommendationResults";
+import RecommendationHistory from "../components/RecommendationHistory";
 import useRecommendationWorkflow from "../Hooks/useRecommendationWorkflow";
 import { getRecommendationReadinessMessage } from "../recommendationValidation.js";
 import "../../Auth/Auth.css";
@@ -21,6 +24,20 @@ export default function AIRecommendationsPage() {
   const navigate = useNavigate();
   const feature = useRecommendationWorkflow();
   const config = PANEL_CONFIG[USER_ROLES.business];
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [openedFromHistory, setOpenedFromHistory] = useState(false);
+  const showHistory = searchParams.get("view") === "history";
+
+  const openSavedRecommendation = feature.openSavedRecommendation;
+  const openHistoryItem = useCallback((item, campaign) => {
+    openSavedRecommendation(item, campaign);
+    setOpenedFromHistory(true);
+    setSearchParams({}, { replace: true });
+  }, [openSavedRecommendation, setSearchParams]);
+
+  const resultCampaign = feature.selectedCampaign?.id === feature.recommendation?.campaignId
+    ? feature.selectedCampaign
+    : null;
 
   const handleLogout = async () => {
     await logout();
@@ -30,13 +47,40 @@ export default function AIRecommendationsPage() {
   const editCampaignPath = feature.selectedCampaign
     ? ROUTES.campaignEdit.replace(":id", feature.selectedCampaign.id)
     : ROUTES.campaignNew;
+  const modelSelector = (
+    <GeminiModelSelect models={feature.geminiModels} value={feature.geminiModel}
+      onChange={feature.setGeminiModel} disabled={feature.generating} />
+  );
 
   return (
     <PanelShell config={config} user={user} onLogout={handleLogout}>
       <div className="air-page">
-        {feature.recommendation ? (
+        <nav className="air-top-nav" aria-label="AI Recommendations navigation">
+          <Button variant="outline" size="sm" icon={ArrowLeft} to={ROUTES.campaigns}>Back to campaigns</Button>
+          {showHistory ? (
+            <Button variant="ghost" size="sm" icon={ArrowLeft} to={ROUTES.aiRecommendations}>
+              {feature.recommendation ? "Back to recommendation" : "Back to setup"}
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" icon={openedFromHistory ? ArrowLeft : History}
+              to={{ search: "?view=history" }}>
+              {openedFromHistory ? "Back to saved history" : "Saved history"}
+            </Button>
+          )}
+          {!showHistory && feature.recommendation && (
+            <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => {
+              feature.selectCampaign(feature.selectedCampaignId);
+              setOpenedFromHistory(false);
+              setSearchParams({}, { replace: true });
+            }}>Back to setup</Button>
+          )}
+        </nav>
+        {showHistory ? (
+          <RecommendationHistory onOpen={openHistoryItem} />
+        ) : feature.recommendation ? (
           <RecommendationResults
-            campaign={feature.selectedCampaign}
+            campaign={resultCampaign || { id: feature.recommendation.campaignId, name: feature.recommendation.campaignName }}
+            campaignAvailable={Boolean(resultCampaign)}
             recommendation={feature.recommendation}
             model={feature.model}
             recommendationStyle={feature.recommendationStyle}
@@ -46,6 +90,7 @@ export default function AIRecommendationsPage() {
             notice={feature.notice}
             onChangeStyle={feature.selectRecommendationStyle}
             onRegenerate={feature.generate}
+            modelSelector={modelSelector}
             onSaveDraft={feature.saveDraft}
             onApprove={feature.approve}
           />
@@ -94,6 +139,8 @@ export default function AIRecommendationsPage() {
                   onChange={feature.selectModel}
                   styleValue={feature.recommendationStyle}
                   onStyleChange={feature.selectRecommendationStyle}
+                  modelSelector={modelSelector}
+                  modelOptionsError={feature.modelOptionsError}
                 />
 
                 {feature.selectedCampaign && !feature.readiness.isReady && (
@@ -113,7 +160,6 @@ export default function AIRecommendationsPage() {
                 </div>
 
                 <div className="air-builder__actions">
-                  <Button variant="ghost" size="sm" icon={ArrowLeft} to={ROUTES.campaigns}>Back to campaigns</Button>
                   <Button
                     variant="accent"
                     size="md"

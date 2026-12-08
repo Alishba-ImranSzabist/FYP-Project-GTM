@@ -34,6 +34,13 @@ const configSchema = new Schema(
       expiresAt: Date,
     },
     adminInstructions: { type: String, trim: true, maxlength: 3000, default: "" },
+    geminiModels: {
+      type: [new Schema({
+        id: { type: String, required: true },
+        enabled: { type: Boolean, required: true },
+      }, { _id: false })],
+      default: undefined,
+    },
     sections: {
       type: [sectionSchema],
       default: () => DEFAULT_RECOMMENDATION_SECTIONS.map((section) => ({ ...section })),

@@ -59,3 +59,36 @@ Add a new feature by creating `features/<name>/` with the same 4–5 files and o
 | POST | /api/campaigns/:id/duplicate | business only |
 
 Admin sign-up needs `ADMIN_INVITE_CODE` from `server/.env`.
+
+## Opportunity contact enrichment
+
+Set `APOLLO_API_KEY` and `FULLENRICH_API_KEY` in `server/.env`. The Opportunities
+flow keeps contact details found in the original listing with their source. If
+the company website is missing, it uses the configured Apify Google Search actor
+to find candidates; this adds Apify usage. A clear match is checked for
+publicly listed business email addresses and phone numbers on its HTTPS
+homepage and same-domain Contact/About/Team pages. Ambiguous website matches
+need review, and extracted details retain the page URL as their source.
+
+The email flow checks Apollo first and asks FullEnrich only for a missing work
+email. Mobile lookup is a separate user action; FullEnrich charges 10 credits
+only when it finds a mobile number. Check FullEnrich's current dashboard pricing
+before running bulk lookups.
+
+When a person's full name and the company's official domain are available, the
+separate **Find & check email with OpenLeads** action uses OpenLeads' email engine
+to search for a published address, generate a domain-informed candidate, and
+report its evidence and deliverability tier. Only an OpenLeads `safe` result is
+put in the verified email field; `risky` and `bad` candidates stay separate for
+review. It cannot infer an identity when the listing contains no person or
+company details.
+
+The backend needs Python and the pinned OpenLeads AGPL-3.0-or-later dependency:
+run `python -m pip install -r server/requirements-openleads.txt` using the same
+interpreter that the server will call. Set `OPENLEADS_PYTHON` in `server/.env`
+when that interpreter is not named `python`. OpenLeads may make public
+DNS/website checks and use SMTP checks when available; it does not send an email.
+The integrated version and source are
+available at [OpenLeads commit
+fcd1303](https://github.com/Samyrrrrrr990/openleads/tree/fcd130345bb2b1f30aa79f0a7b0315b8102809e0).
+Deployments must comply with OpenLeads' AGPL-3.0-or-later terms.

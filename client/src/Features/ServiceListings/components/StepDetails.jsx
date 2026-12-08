@@ -1,10 +1,11 @@
+import { MapPin } from "lucide-react";
 import FormField from "../../../Shared_Components/FormField";
 import ChipInput from "../../Campaigns/components/ChipInput";
 import { AVAILABILITY_OPTIONS, EXPERIENCE_OPTIONS, SERVICE_LIMITS as L } from "../serviceListingConfig";
 import SelectField from "./SelectField";
 
 /** Step 2 — optional experience, portfolio, rate, availability, location and languages. */
-export default function StepDetails({ form }) {
+export default function StepDetails({ form, openLocationPicker, locationButtonRef }) {
   const { values, errors, handleChange, setValue, saving } = form;
 
   return (
@@ -68,10 +69,14 @@ export default function StepDetails({ form }) {
           values={values.locations}
           onChange={(next) => setValue("locations", next)}
           max={L.locations}
-          maxLength={L.location}
-          hint='A city, or "Remote". Press Enter to add each one.'
+          hint={values.locations.length >= L.locations ? `You can add up to ${L.locations} locations.` : undefined}
           error={errors.locations}
           disabled={saving}
+          picker={{
+            open: openLocationPicker,
+            buttonRef: locationButtonRef,
+            icon: <MapPin size={15} aria-hidden="true" />,
+          }}
         />
       </div>
 

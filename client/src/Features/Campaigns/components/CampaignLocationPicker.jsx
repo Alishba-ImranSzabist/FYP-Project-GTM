@@ -4,19 +4,22 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import Button from "../../../Shared_Components/Button";
 import { CAMPAIGN_LIMITS } from "../campaignConfig";
-import { INITIAL_AREAS } from "../campaignLocationSuggestions";
+import { INITIAL_AREAS, matchesAreaPrefix } from "../campaignLocationSuggestions";
+import { PAKISTAN_CITIES } from "../pakistanCities";
 import "./CampaignLocationPicker.css";
 
 const PAKISTAN_BOUNDS = L.latLngBounds([23.6, 60.8], [37.2, 77.9]);
-const GEOCODER = (import.meta.env.VITE_CAMPAIGN_GEOCODER_URL || "https://photon.komoot.io").replace(/\/$/, "");
-const AREA_LAYERS = ["district", "locality"];
-const BASEMAP_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
+const GEOCODER = (import.meta.env.VITE_CAMPAIGN_NOMINATIM_URL || "https://nominatim.openstreetmap.org").replace(/\/$/, "");
+const BASEMAP_TILES = import.meta.env.VITE_CAMPAIGN_MAP_TILES || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const CITY_CENTERS = {
+  ...PAKISTAN_CITIES,
   Karachi: [24.86, 67.01], Lahore: [31.55, 74.34], Islamabad: [33.69, 73.05],
   Rawalpindi: [33.60, 73.05], Faisalabad: [31.42, 73.09], Multan: [30.20, 71.47],
   Peshawar: [34.01, 71.58], Quetta: [30.18, 66.98], Hyderabad: [25.38, 68.37],
   Sukkur: [27.71, 68.85],
 };
+const CITY_NAMES = Object.keys(CITY_CENTERS).sort((a, b) => a.localeCompare(b));
+const normalizeCity = (name) => name.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const CITY_NAME_ALIASES = {
   "کراچی": "Karachi", "لاہور": "Lahore", "اسلام آباد": "Islamabad",
   "راولپنڈی": "Rawalpindi", "فیصل آباد": "Faisalabad", "ملتان": "Multan",
@@ -27,35 +30,63 @@ const CITY_NAME_ALIASES = {
 function initialMatches(prefix, city) {
   if (!prefix) return [];
   return INITIAL_AREAS.filter((area) =>
-    (!city || area.city === city) && area.label.toLowerCase().startsWith(prefix)
+    (!city || area.city === city) && matchesAreaPrefix(area.name, prefix)
   );
 }
 
-function getAreas(features, cityFilter) {
+const cityFrom = (address) => address.city || address.town || address.village || address.municipality || "";
+let nextGeocoderRequest = 0;
+
+async function geocode(endpoint, params, signal) {
+  const scheduledAt = Math.max(Date.now(), nextGeocoderRequest);
+  nextGeocoderRequest = scheduledAt + 1100;
+  if (scheduledAt > Date.now()) await new Promise((resolve) => window.setTimeout(resolve, scheduledAt - Date.now()));
+  const search = new URLSearchParams({ format: "jsonv2", addressdetails: "1", "accept-language": "en,ur", ...params });
+  const response = await fetch(`${GEOCODER}/${endpoint}?${search}`, { signal });
+  if (response.status === 404 && endpoint === "reverse") return [];
+  if (!response.ok) throw new Error("Location lookup failed");
+  const result = await response.json();
+  return Array.isArray(result) ? result : result.error ? [] : [result];
+}
+
+function getAreas(results, reverse) {
   const areas = new Map();
-  for (const { properties, geometry } of features) {
-    if (properties?.countrycode !== "PK" || !AREA_LAYERS.includes(properties.type)) continue;
-    if (!properties.name || geometry?.type !== "Point") continue;
-    const [lng, lat] = geometry.coordinates;
+  for (const result of results) {
+    const address = result.address || {};
+    if (address.country_code !== "pk") continue;
+    const lat = Number(result.lat);
+    const lng = Number(result.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || !PAKISTAN_BOUNDS.contains([lat, lng])) continue;
 
-    const name = properties.name;
-    const addressCity = properties.city || properties.county || "";
+    const addressCity = cityFrom(address);
     const city = CITY_NAME_ALIASES[addressCity] || addressCity;
-    if (cityFilter && city.toLowerCase() !== cityFilter.toLowerCase()) continue;
+    const name = reverse
+      ? address.neighbourhood || address.quarter || address.suburb || address.city_district || address.hamlet || address.road || result.name || city
+      : result.name;
+    if (!name) continue;
     const label = city && city !== name ? `${name}, ${city}` : name;
     const key = label.toLowerCase();
-    const isNeighbourhood = ["suburb", "neighbourhood", "quarter"].includes(properties.osm_value);
-    if (!areas.has(key) || (isNeighbourhood && !areas.get(key).isNeighbourhood)) {
-      areas.set(key, { key, name, city, label, lat, lng, isNeighbourhood });
-    }
+    if (!areas.has(key)) areas.set(key, { key, name, city, label, lat, lng });
   }
   return [...areas.values()];
 }
 
-export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
+export default function CampaignLocationPicker({
+  locations,
+  onAdd,
+  onBack,
+  limits = CAMPAIGN_LIMITS,
+  backLabel = "Back to campaign",
+}) {
   const [query, setQuery] = useState("");
   const [cityFilter, setCityFilter] = useState("");
+  const [cityCenter, setCityCenter] = useState(null);
+  const [citySearch, setCitySearch] = useState("");
+  const [wholeCity, setWholeCity] = useState("");
+  const [cityError, setCityError] = useState("");
+  const [cityBusy, setCityBusy] = useState(false);
+  const cityRequest = useRef(null);
+  useEffect(() => () => cityRequest.current?.abort("unmounted"), []);
   const [areas, setAreas] = useState([]);
   const [selected, setSelected] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -65,7 +96,6 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
   const container = useRef(null);
   const map = useRef(null);
   const request = useRef(null);
-  const searchTimer = useRef(null);
   const searchInput = useRef(null);
   const cache = useRef(new Map());
   const markers = useRef(null);
@@ -74,10 +104,7 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    const search = new URLSearchParams({ ...params, limit: "12", lang: "en" });
-    AREA_LAYERS.forEach((layer) => search.append("layer", layer));
-    const url = `${GEOCODER}/${endpoint}?${search}`;
-    const cacheKey = `${url}#${city}`;
+    const cacheKey = `${endpoint}?${new URLSearchParams(params)}`;
 
     setBusy(true);
     setMessage("");
@@ -86,17 +113,11 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
     try {
       let matches = cache.current.get(cacheKey);
       if (!matches) {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error("Area lookup failed");
-        const { features } = await response.json();
-        matches = getAreas(features, city);
+        matches = getAreas(await geocode(endpoint, params, controller.signal), endpoint === "reverse");
         cache.current.set(cacheKey, matches);
       }
       if (request.current !== controller) return;
 
-      if (prefix.length > 0 && prefix.length < 3) {
-        matches = matches.filter(({ name }) => name.toLowerCase().startsWith(prefix));
-      }
       if (prefix) {
         const suggestions = new Map(matches.map((area) => [area.key, area]));
         for (const area of initialMatches(prefix, city)) {
@@ -106,9 +127,9 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
       }
       setAreas(matches);
       if (!matches.length) {
-        setMessage(city
+        setMessage(endpoint === "reverse" ? "No named area was found at this point. Try a nearby street or search by name." : city
           ? `No matching areas in ${city}. Try a nearby neighbourhood or a different spelling.`
-          : "No matching areas in Pakistan. Try a neighbourhood name like Saddar, or choose a city to narrow the results.");
+          : "No matching areas in Pakistan. Try an area name like Saddar, or choose a city to narrow the results.");
         return;
       }
       if (endpoint === "reverse") {
@@ -139,7 +160,7 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
     markers.current = L.layerGroup().addTo(instance);
 
     L.tileLayer(BASEMAP_TILES, {
-      attribution: 'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &middot; HERE, Garmin, OpenStreetMap contributors, and the GIS user community',
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
       maxNativeZoom: 19,
       maxZoom: 19,
       noWrap: true,
@@ -149,32 +170,15 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
       .on("tileload", () => setTileError(false))
       .addTo(instance);
 
-    const neighbourhoodLabels = L.layerGroup();
-    for (const { name, lat, lng } of INITIAL_AREAS) {
-      const label = document.createElement("span");
-      label.textContent = name;
-      L.tooltip({ className: "cmp-map-neighbourhood", direction: "center", opacity: 1 })
-        .setLatLng([lat, lng])
-        .setContent(label)
-        .addTo(neighbourhoodLabels);
-    }
-
-    instance.on("zoomend", () => {
-      if (instance.getZoom() >= 12) neighbourhoodLabels.addTo(instance);
-      else neighbourhoodLabels.remove();
-    });
-
     instance.on("click", ({ latlng }) => {
-      if (request.current || searchTimer.current !== null) return;
       if (!PAKISTAN_BOUNDS.contains(latlng) || instance.getZoom() < 12) {
         setMessage("Zoom in to a neighbourhood or search for an area by name.");
         return;
       }
-      lookup("reverse", { lat: latlng.lat.toFixed(5), lon: latlng.lng.toFixed(5), radius: "1" });
+      lookup("reverse", { lat: latlng.lat.toFixed(5), lon: latlng.lng.toFixed(5), zoom: "17" });
     });
 
     return () => {
-      window.clearTimeout(searchTimer.current);
       const pending = request.current;
       request.current = null;
       pending?.abort();
@@ -185,7 +189,8 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
   useEffect(() => {
     const layer = markers.current;
     layer.clearLayers();
-    for (const area of areas) {
+    const pins = selected && !areas.some(({ key }) => key === selected.key) ? [...areas, selected] : areas;
+    for (const area of pins) {
       const active = area.key === selected?.key;
       const icon = L.divIcon({
         className: `cmp-map-pin${active ? " is-selected" : ""}`,
@@ -210,18 +215,16 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
   }, [areas, selected]);
 
   const searchAreas = (value, city) => {
-    searchTimer.current = null;
     const term = value.trim().replace(/^sadar\b/i, "Saddar");
-    if (term.length < 2) return;
-    const areaQuery = city && !term.toLowerCase().includes(city.toLowerCase())
-      ? `${term}, ${city}`
-      : term;
-    lookup("api", { q: areaQuery, countrycode: "PK" }, city, term.toLowerCase());
+    if (!term) return;
+    const [lat, lon] = cityCenter || [];
+    const hasCity = Number.isFinite(lat) && Number.isFinite(lon);
+    lookup("search", { q: term, countrycodes: "pk", limit: "15", ...(hasCity && {
+      viewbox: [lon - .18, lat + .13, lon + .18, lat - .13].join(","), bounded: "1",
+    }) }, city, term);
   };
 
   const updateSearch = (value, city) => {
-    window.clearTimeout(searchTimer.current);
-    searchTimer.current = null;
     const pending = request.current;
     request.current = null;
     pending?.abort();
@@ -229,21 +232,15 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
     setAreas(initialMatches(value.trim().toLowerCase(), city));
     setSelected(null);
     setMessage("");
-    if (value.trim().length >= 2) {
-      searchTimer.current = window.setTimeout(() => searchAreas(value, city), 400);
-    }
   };
 
   const handleSearch = (event) => {
     event.preventDefault();
     if (request.current) return;
-    window.clearTimeout(searchTimer.current);
     searchAreas(query, cityFilter);
   };
 
   const chooseArea = (area) => {
-    window.clearTimeout(searchTimer.current);
-    searchTimer.current = null;
     const pending = request.current;
     request.current = null;
     pending?.abort();
@@ -252,17 +249,89 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
     setSelected(area);
   };
 
+  function selectCity(city, center = CITY_CENTERS[city] || null) {
+    setCityFilter(city);
+    setCityCenter(center);
+    setWholeCity(city);
+    setCityError("");
+    setCitySearch("");
+    updateSearch(query, city);
+    map.current.setView(center || [30.1, 69.2], center ? 12 : 5);
+  }
+
+  async function findCity(name, useCity) {
+    if (name.length < 2 || cityBusy) return;
+    setCityError("");
+    const local = CITY_NAMES.find((city) => normalizeCity(city) === normalizeCity(name));
+    if (local) {
+      useCity(local, CITY_CENTERS[local]);
+      return;
+    }
+
+    const controller = new AbortController();
+    cityRequest.current = controller;
+    setCityBusy(true);
+    const timeout = window.setTimeout(() => controller.abort("timeout"), 10000);
+    try {
+      const results = await geocode("search", { q: name, countrycodes: "pk", limit: "10", namedetails: "1" }, controller.signal);
+      if (controller.signal.aborted) return;
+      const match = results.find((result) => result.address?.country_code === "pk" &&
+        ["city", "town", "village", "municipality"].includes(result.addresstype) &&
+        [result.name, result.namedetails?.["name:en"]].some((value) => typeof value === "string" && normalizeCity(value) === normalizeCity(name)));
+      const center = match && [Number(match.lat), Number(match.lon)];
+      if (center?.every(Number.isFinite) && PAKISTAN_BOUNDS.contains(center)) useCity(match.namedetails?.["name:en"] || match.name, center);
+      else setCityError("No matching city in Pakistan. Check the spelling or choose a city from the list.");
+    } catch {
+      if (!controller.signal.aborted || controller.signal.reason === "timeout") {
+        setCityError("City search is unavailable. Try again or choose a city from the list.");
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (cityRequest.current === controller && controller.signal.reason !== "unmounted") {
+        cityRequest.current = null;
+        setCityBusy(false);
+      }
+    }
+  }
+
+  function addWholeCity(event) {
+    event.preventDefault();
+    void findCity(wholeCity.trim(), (label) => {
+      if (locations.some((location) => normalizeCity(location) === normalizeCity(label))) {
+        setCityError("This city is already added.");
+      } else if (locations.length >= limits.locations) {
+        setCityError(`You can add up to ${limits.locations} locations.`);
+      } else if (label.length > limits.location) {
+        setCityError("This city name exceeds the location length limit.");
+      } else {
+        onAdd(label);
+      }
+    });
+  }
+
   const addMessage = selected && (
     locations.some((location) => location.toLowerCase() === selected.key) ? "This area is already added." :
-    locations.length >= CAMPAIGN_LIMITS.locations ? `You can add up to ${CAMPAIGN_LIMITS.locations} locations.` :
-    selected.label.length > CAMPAIGN_LIMITS.location ? "This area's name is too long. Select a nearby area." : ""
+    locations.length >= limits.locations ? `You can add up to ${limits.locations} locations.` :
+    selected.label.length > limits.location ? "This area's name is too long. Select a nearby area." : ""
+  );
+  const areaOptions = areas.length > 0 && (
+    <ul className="cmp-location-picker__results" aria-label="Matching city areas">
+      {areas.map((area) => (
+        <li key={area.key}>
+          <button type="button" aria-pressed={selected?.key === area.key} onClick={() => chooseArea(area)}>
+            <MapPin size={17} aria-hidden="true" />
+            <span><strong>{area.name}</strong>{area.city && <small>{area.city}</small>}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 
   return (
     <section className="cmp-location-picker" aria-labelledby="campaign-location-heading">
       <header className="cmp-location-picker__header">
         <Button type="button" variant="ghost" size="sm" icon={ArrowLeft} onClick={onBack}>
-          Back to campaign
+          {backLabel}
         </Button>
         <Button
           type="button"
@@ -278,8 +347,22 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
       <div className="pnl-card cmp-location-picker__body">
         <div className="cmp-location-picker__sidebar">
           <h1 id="campaign-location-heading" ref={heading} tabIndex={-1}>Select an area</h1>
+          <form onSubmit={addWholeCity} className="cmp-location-picker__search cmp-location-picker__whole-city">
+            <label htmlFor="campaign-whole-city">Add a whole city (optional)</label>
+            <div className="cmp-location-picker__search-row">
+              <div className="cmp-location-picker__search-field">
+                <input id="campaign-whole-city" value={wholeCity} placeholder="e.g. Karachi"
+                  maxLength={limits.location} disabled={cityBusy}
+                  onChange={(event) => { setWholeCity(event.target.value); setCityError(""); }} />
+              </div>
+              <Button type="submit" size="sm" icon={Plus} disabled={cityBusy || wholeCity.trim().length < 2}>
+                {cityBusy ? "Checking…" : "Add city"}
+              </Button>
+            </div>
+            {cityError && <p className="field__error" role="alert">{cityError}</p>}
+          </form>
           <form onSubmit={handleSearch} className="cmp-location-picker__search">
-            <span id="campaign-city-label">City</span>
+            <span id="campaign-city-label">Select city</span>
             <details
               className="cmp-location-picker__city"
               onBlur={(event) => {
@@ -295,8 +378,12 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
                 <span id="campaign-city-value">{cityFilter || "All Pakistan"}</span>
                 <ChevronDown size={16} aria-hidden="true" />
               </summary>
+              <div className="cmp-location-picker__city-options">
+              <input className="cmp-location-picker__city-query" aria-label="Filter Pakistan cities"
+                placeholder="Find a city" value={citySearch} onChange={(event) => setCitySearch(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />
               <ul aria-label="Choose a city">
-                {["", ...Object.keys(CITY_CENTERS)].map((city) => (
+                {["", ...CITY_NAMES.filter((city) => normalizeCity(city).includes(normalizeCity(citySearch)))].map((city) => (
                   <li key={city}>
                     <button
                       type="button"
@@ -305,18 +392,27 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
                         const menu = event.currentTarget.closest("details");
                         menu.open = false;
                         menu.firstElementChild.focus();
-                        setCityFilter(city);
-                        updateSearch(query, city);
-                        map.current.setView(CITY_CENTERS[city] || [30.1, 69.2], city ? 12 : 5);
+                        selectCity(city);
                       }}
                     >
                       {city || "All Pakistan"}
                     </button>
                   </li>
                 ))}
+                {citySearch.trim().length >= 2 && !CITY_NAMES.some((city) => normalizeCity(city) === normalizeCity(citySearch)) && (
+                  <li><button type="button" disabled={cityBusy} onClick={(event) => {
+                    const menu = event.currentTarget.closest("details");
+                    void findCity(citySearch.trim(), (city, center) => {
+                      menu.open = false;
+                      menu.firstElementChild.focus();
+                      selectCity(city, center);
+                    });
+                  }}>Find “{citySearch.trim()}” on the map</button></li>
+                )}
               </ul>
+              </div>
             </details>
-            <label htmlFor="campaign-area-search">Search neighbourhoods</label>
+            <label htmlFor="campaign-area-search">Search city areas</label>
             <div className="cmp-location-picker__search-row">
               <div className="cmp-location-picker__search-field">
                 <input
@@ -342,33 +438,18 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
                   </button>
                 )}
               </div>
-              <Button type="submit" size="sm" icon={Search} disabled={busy || query.trim().length < 2}>
+              <Button type="submit" size="sm" icon={Search} disabled={busy || !query.trim()}>
                 Search
               </Button>
             </div>
+            {query.trim() && areaOptions}
           </form>
           <p className="cmp-location-picker__status" role="status">
             {busy ? "Finding areas…" : message || addMessage || (selected ? `Selected: ${selected.label}` :
-              areas.length ? "Select a matching neighbourhood." :
-              query.trim().length === 1 ? "Keep typing to search more neighbourhoods." :
-              "Search for a neighbourhood, or zoom in and click the map.")}
+              areas.length ? "Select a matching area." :
+              "Search by area or street name, or zoom in and click the map.")}
           </p>
-          {areas.length > 0 && (
-            <ul className="cmp-location-picker__results" aria-label="Matching areas">
-              {areas.map((area) => (
-                <li key={area.key}>
-                  <button
-                    type="button"
-                    aria-pressed={selected?.key === area.key}
-                    onClick={() => chooseArea(area)}
-                  >
-                    <MapPin size={17} aria-hidden="true" />
-                    <span><strong>{area.name}</strong>{area.city && <small>{area.city}</small>}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+          {!query.trim() && areaOptions}
         </div>
         <div className="cmp-location-picker__map">
           <div ref={container} role="region" aria-label="Interactive map of Pakistan" />
@@ -378,4 +459,3 @@ export default function CampaignLocationPicker({ locations, onAdd, onBack }) {
     </section>
   );
 }
- 

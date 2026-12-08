@@ -1,6 +1,7 @@
 import FormField from "../../../Shared_Components/FormField";
 import { CHANNEL_OPTIONS, CURRENCY } from "../campaignConfig";
-import { campaignToday } from "../campaignForm";
+import { campaignToday, isValidCampaignDate } from "../campaignForm";
+import { MIN_CAMPAIGN_DAYS, minimumCampaignEndDate } from "../../../utils/wizardValidation";
 import ChipSelect from "./ChipSelect";
 
 /** Step 3 — budget (or "let the AI suggest"), dates and channels. */
@@ -61,8 +62,8 @@ export default function StepBudget({ form }) {
           label="End date *"
           name="endDate"
           type="date"
-          // Permit choosing the same day, so our clear inline error can explain why it is invalid.
-          min={values.startDate && values.startDate > today ? values.startDate : today}
+          min={minimumCampaignEndDate(isValidCampaignDate(values.startDate) && values.startDate > today ? values.startDate : today)}
+          hint={`At least ${MIN_CAMPAIGN_DAYS} days after the start date.`}
           value={values.endDate}
           onChange={handleChange}
           error={errors.endDate}

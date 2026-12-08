@@ -39,13 +39,22 @@ describe("Service validation", () => {
     assert.equal(isValidPortfolioUrl("https://example.org"), true);
   });
   test("negative or zero rate rejected on activation, negotiable allowed", () => {
-    for (const rate of ["-100", "PKR -500", "Rs. -10", "PKR 0"]) {
+    for (const rate of ["-100", "PKR -500", "Rs. -10", "PKR 0", "???", "9000-5000", "just text"]) {
       assert.equal(parse({ ...full, rate }).success, false, rate);
       assert.ok(invalidRateMessage(rate));
     }
     for (const rate of ["Negotiable", "PKR 5,000 per video", "5000-10000"]) {
       assert.equal(parse({ ...full, rate }).success, true, rate);
     }
+  });
+
+  test("activation rejects placeholder text in offer and optional details", () => {
+    const result = parse({
+      ...full, name: "bbb", category: "other", customCategory: "???",
+      description: "--==++", keywords: ["yyy"], targetMarket: ["???"],
+      locations: ["ww"], languages: "qqq",
+    });
+    assert.deepEqual(fields(result).sort(), ["customCategory", "description", "keywords", "languages", "locations", "name", "targetMarket"]);
   });
   test("rejects duplicate, empty, excessive and invalid list entries", () => {
     for (const change of [

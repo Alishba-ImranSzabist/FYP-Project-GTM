@@ -11,19 +11,26 @@ async function start() {
     process.exit(1);
   }
 
-  // Best-effort SMTP check so wrong Brevo credentials surface at boot, not on the first signup.
-  // Non-fatal: the server still runs if Brevo is temporarily unreachable.
+  app.listen(env.port, () => console.log(`Server running on port ${env.port}`));
+  void checkMailConnection();
+}
+
+// Verify SMTP without delaying the API after the database is ready.
+async function checkMailConnection() {
+  let timer;
   try {
     await Promise.race([
       verifyMailConnection(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 8000)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timed out")), 8000);
+      }),
     ]);
     console.log("SMTP (Brevo) verified");
   } catch (err) {
     console.warn(`SMTP not verified — OTP emails will fail until this is fixed: ${err.message}`);
+  } finally {
+    clearTimeout(timer);
   }
-
-  app.listen(env.port, () => console.log(`Server running on port ${env.port}`));
 }
 
 start();

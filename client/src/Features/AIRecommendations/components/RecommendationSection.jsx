@@ -121,6 +121,15 @@ function LeadSignalsSection({ section }) {
         <div className="air-keyword-list">
           {section.keywords.map((keyword) => <span key={keyword}>{keyword}</span>)}
         </div>
+        {section.businessSearchTerms?.length > 0 && (
+          <>
+            <h4 className="air-subheading">Google Maps business search terms</h4>
+            <div className="air-keyword-list">
+              {section.businessSearchTerms.map((term) => <span key={term}>{term}</span>)}
+            </div>
+            {section.businessSearchLocation && <p>{section.businessSearchLocation}</p>}
+          </>
+        )}
       </div>
       <div>
         <h4 className="air-subheading"><Filter size={15} /> Lead discovery signals</h4>

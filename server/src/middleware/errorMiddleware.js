@@ -9,6 +9,7 @@ export const errorHandler = (err, _req, res, _next) => {
   let status = err.statusCode || 500;
   let message = err.message || "Something went wrong.";
   let errors = err.errors;
+  const databaseDnsError = status >= 500 && /\b(?:ENOTFOUND|EAI_AGAIN)\b.*\.mongodb\.net\b/i.test(message);
 
   if (err.code === 11000) {
     status = 409;
@@ -22,6 +23,10 @@ export const errorHandler = (err, _req, res, _next) => {
   } else if (err.type === "entity.parse.failed") {
     status = 400;
     message = "Invalid JSON in request body.";
+  } else if (databaseDnsError) {
+    status = 503;
+    message = "The database connection is temporarily unavailable. Please try again.";
+    errors = undefined;
   }
 
   if (status >= 500) {
@@ -35,6 +40,6 @@ export const errorHandler = (err, _req, res, _next) => {
     success: false,
     message,
     ...(errors ? { errors } : {}),
-    ...(!env.isProd && status >= 500 ? { stack: err.stack } : {}),
+    ...(!env.isProd && status >= 500 && !databaseDnsError ? { stack: err.stack } : {}),
   });
 };

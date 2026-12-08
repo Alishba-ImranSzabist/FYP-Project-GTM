@@ -28,6 +28,15 @@ export const getOne = asyncHandler(async (req, res) => {
   sendSuccess(res, { recommendation });
 });
 
+export const collectionCampaigns = asyncHandler(async (req, res) => {
+  sendSuccess(res, { campaigns: await recommendationService.listCollectionCampaigns(req.user._id) });
+});
+
+export const removeFromHistory = asyncHandler(async (req, res) => {
+  await recommendationService.removeRecommendationFromHistory(req.user._id, req.params.id);
+  sendSuccess(res, null, "Recommendation removed from saved history.");
+});
+
 export const saveDraft = asyncHandler(async (req, res) => {
   const recommendation = await recommendationService.saveRecommendationDraft(
     req.user._id,

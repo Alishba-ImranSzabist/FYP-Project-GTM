@@ -99,8 +99,54 @@ export async function request(path, { method = "GET", body, headers = {} } = {})
   return json?.data ?? json?.result ?? json;
 }
 
+function savedHistory(page, limit = 10) {
+  return request(`/ai-recommendations?${new URLSearchParams({ purpose: "history", page, limit })}`);
+}
+
+async function listAllPages(load, key) {
+  const first = await load(1);
+  const items = [...first[key]];
+  for (let page = 2; page <= first.pages; page += 1) {
+    const result = await load(page);
+    items.push(...result[key]);
+  }
+  return items;
+}
+
+async function collectionCampaigns() {
+  try {
+    return await request("/ai-recommendations/collection-campaigns");
+  } catch (error) {
+    // Older servers route this path to /:id and reject it as an invalid recommendation ID.
+    if (error.status !== 404 && !(error.status === 400 && error.fieldErrors.id)) throw error;
+  }
+
+  const [history, campaigns] = await Promise.all([
+    listAllPages((page) => savedHistory(page, 50), "recommendations"),
+    listAllPages((page) => request(`/campaigns?${new URLSearchParams({ page, limit: 50 })}`), "campaigns"),
+  ]);
+  const approvedPlans = new Map();
+  for (const item of history) {
+    if (item.reviewStatus === "approved" && !approvedPlans.has(item.campaignId)) {
+      approvedPlans.set(item.campaignId, item);
+    }
+  }
+  return {
+    campaigns: campaigns
+      .filter(({ id }) => approvedPlans.has(id))
+      .map((campaign) => ({ ...campaign, recommendation: approvedPlans.get(campaign.id) }))
+      .sort((first, second) => first.name.localeCompare(second.name)),
+  };
+}
+
 export const recommendationApiService = {
-  generate: ({ campaign, model, recommendationStyle = "balanced", previousRecommendationId }) => {
+  collectionCampaigns,
+  history: savedHistory,
+  removeFromHistory: (id) => request(`/ai-recommendations/history/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  models: () => request("/ai-recommendations/models"),
+  get: (recommendationId) => request(`/ai-recommendations/${encodeURIComponent(recommendationId)}`),
+
+  generate: ({ campaign, model, geminiModel, recommendationStyle = "balanced", previousRecommendationId }) => {
     if (!campaign?.id) {
       return Promise.reject(new ApiError("Select a saved campaign first."));
     }
@@ -110,6 +156,7 @@ export const recommendationApiService = {
       body: {
         campaignId: campaign.id,
         model,
+        geminiModel,
         recommendationStyle,
         previousRecommendationId,
       },

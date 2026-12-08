@@ -1,1299 +1,551 @@
-
-import { useNavigate } from "react-router-dom";
-import {
-  Activity,
-  ArrowLeft,
-  ArrowRight,
-  BadgeCheck,
-  Building2,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  CircleHelp,
-  Clock3,
-  Database,
-  Download,
-  Globe2,
-  Info,
-  Mail,
-  MapPin,
-  Megaphone,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Target,
-  Users,
-  X,
-} from "lucide-react";
-
+import { useEffect, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
+﻿import { Link, useNavigate } from "react-router-dom";
+import { Activity, ArrowLeft, ArrowRight, Building2, ChevronDown, Clock, Database, Download, Globe2, Info, Play, RefreshCw, Users, X } from "lucide-react";
 import useAuth from "../../Auth/Hooks/useAuth";
 import PanelShell from "../../Panel/components/PanelShell";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
-
 import useDataEnrichment from "../Hooks/useDataEnrichment";
-import StatCard from "../components/StatCard";
 import ToggleSwitch from "../components/ToggleSwitch";
+import StatCard from "../components/StatCard";
 import StageHeader from "../components/StageHeader";
-
+import OpportunitySavedHistory from "../../Opportunities/Components/OpportunitySavedHistory";
+import { businessHistoryService } from "../Services/dataEnrichment.service";
+import { businessPhones } from "../businessPhones";
+import "../../Opportunities/Opportunities.css";
 import "../dataEnrichment.css";
 
-const cx = (...parts) => parts.filter(Boolean).join(" ");
+const sources = { maps: "Business discovery", linkedin: "LinkedIn", instagram: "Instagram", web: "Public web" };
+const apolloLabels = { enriched: "Enriched", partial: "Partial", "no-match": "Not found", "needs-review": "Needs review", "missing-domain": "Company website required", unavailable: "Apollo unavailable" };
+const pageSize = 25;
+const sourceStatus = { starting: "Starting", queued: "Waiting", running: "Running", completed: "Complete", partial: "Partial results", failed: "Failed", cancelled: "Cancelled" };
+
+function CollectionDropdown({ id, label, value, options, onChange }) {
+  const selected = options.find((option) => option.value === value) ?? options[0];
+  function close(dropdown) {
+    dropdown.open = false;
+    dropdown.querySelector("summary").focus();
+  }
+
+  return (
+    <details className="de-source-filter" onKeyDown={(event) => {
+      if (event.key === "Escape" && event.currentTarget.open) {
+        event.preventDefault();
+        close(event.currentTarget);
+      }
+    }}>
+      <summary id={id} className="de-input" aria-label={`${label}. ${selected.label}`}>
+        {selected.label} <ChevronDown size={17} />
+      </summary>
+      <div className="de-source-filter-options" role="group" aria-label={label}>
+        {options.map((option) => (
+          <button key={option.value} type="button" aria-pressed={option.value === value} onClick={(event) => {
+            onChange(option.value);
+            close(event.currentTarget.closest("details"));
+          }}>{option.label}</button>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function SourceProgress({ progress, leads, onRetry, retryDisabled }) {
+  return (
+    <ul className="de-source-options" aria-label="Collection status by source">
+      {progress.map(({ source, status, limit, canRetry, issues, stats }) => (
+        <li key={source} className="de-source-progress-item">
+          <div className="de-run-pill">
+          {sources[source]} · {sourceStatus[status]} · {leads && !["starting", "queued", "running"].includes(status)
+            ? `${leads.filter((lead) => lead.sourceId === source).length} found` : `up to ${limit}`}
+          </div>
+          {issues?.length > 0 && <small className="de-source-issue">{issues.join(" ")}</small>}
+          {stats?.raw > 0 && leads?.filter((lead) => lead.sourceId === source).length === 0 &&
+            <small className="de-source-issue">Apify returned {stats.raw} items; none passed the app's location and record checks.</small>}
+          {canRetry && onRetry && <button type="button" className="de-btn de-btn--sm de-source-retry"
+            disabled={retryDisabled} onClick={() => onRetry(source)}>Retry timed-out {sources[source]} searches</button>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ProgressCard({ name, description, status, count, total, icon: Icon, gold }) {
+  return (
+    <article className="de-progress-card">
+      <div className="de-progress-brand">
+        <span className={gold ? "de-integration-icon de-integration-icon--gold" : "de-integration-icon"}><Icon size={21} /></span>
+        <div><strong>{name}</strong><small>{description}</small></div>
+        <span className="de-run-pill">{status}</span>
+      </div>
+      <progress aria-label={name + " progress"} max={Math.max(total, 1)} value={count} />
+      <strong>{count} {gold ? "lookups finished" : "sources finished"}</strong>
+    </article>
+  );
+}
 
 export default function DataEnrichmentPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const draftKey = `gtm:data-enrichment:${user?.id ?? user?._id ?? user?.email ?? "session"}`;
+  const navigationState = useLocation().state;
+  const restoredSetup = navigationState?.draftKey === draftKey ? navigationState.collectionSetup : undefined;
+  const data = useDataEnrichment(`${draftKey}:apollo-options`, restoredSetup);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [showHistory, setShowHistory] = useState(() =>
+    !["setup", "progress", "leads"].includes(searchParams.get("view")) && !searchParams.has("recommendationId"));
+  const { job, collecting, filteredLeads, activeLead, selected } = data;
+  const keywordError = data.campaignId ? data.keywordError : "";
+  const locationError = data.campaignId ? data.locationError : "";
+  const audienceError = data.campaignId ? data.audienceError : "";
+  const step = showHistory ? -1 : data.step;
 
-  const isProvider = user?.role === USER_ROLES.serviceProvider;
-
-  const config =
-    PANEL_CONFIG[user?.role] || PANEL_CONFIG[USER_ROLES.business];
-
-  const {
-    step,
-    setStep,
-    source,
-    setSource,
-    keywords,
-    setKeywords,
-    keywordInput,
-    setKeywordInput,
-    market,
-    setMarket,
-    audience,
-    setAudience,
-    maxRecords,
-    setMaxRecords,
-    options,
-    toggleOption,
-    collecting,
-    query,
-    setQuery,
-    filter,
-    setFilter,
-    selected,
-    setSelected,
-    notice,
-    setNotice,
-    showFilters,
-    setShowFilters,
-    showRecovery,
-    setShowRecovery,
-    activeLead,
-    setActiveLead,
-    leads,
-    filteredLeads,
-    addKeyword,
-    toggleLead,
-    startCollection,
-    finishDemo,
-    enrichSelected,
-    handleExport,
-  } = useDataEnrichment({ isProvider });
-
-  const handleLogout = async () => {
-    await logout();
-    navigate("/", { replace: true });
+  const [findBusinessContacts, setFindBusinessContacts] = useState(() => restoredSetup?.findBusinessContacts ?? true);
+  const collectBusinesses = data.sources.includes("maps");
+  const setCollectBusinesses = (enabled) => data.setSources(enabled
+    ? [...new Set([...data.sources, "maps"])]
+    : data.sources.filter((id) => id !== "maps"));
+  const [page, setPage] = useState(0);
+  const visiblePage = Math.min(page, Math.max(0, Math.ceil(filteredLeads.length / pageSize) - 1));
+  const finished = ["completed", "failed", "cancelled"].includes(job?.status);
+  const apifyProgress = (job?.sourceProgress ?? []).filter(({ source }) => Boolean(sources[source]));
+  const knownStats = apifyProgress.filter(({ stats }) => stats);
+  const countStat = (key) => knownStats.length ? knownStats.reduce((sum, { stats }) => sum + stats[key], 0) : "?";
+  const apolloCount = data.leads.filter(({ apollo }) => apollo).length;
+  const completedSources = apifyProgress.filter(({ status }) => !["starting", "queued", "running"].includes(status)).length;
+  const apifyState = job?.status === "failed" ? "Failed"
+    : finished ? (job.status === "cancelled" ? "Cancelled" : "Complete") : "Processing";
+  const apolloConnectionMessage = data.providerStatusFailed
+    ? "Could not load Apollo settings. Refresh the page to try again."
+    : !data.providers ? "Checking Apollo settings?"
+    : "Apollo API key is missing from the running backend.";
+  const apolloState = !findBusinessContacts ? "Off" : data.enriching ? "Processing" : apolloCount ? "Complete"
+    : data.providers?.apolloConfigured ? "Queued" : "Unavailable";
+  const apolloSelectionCount = data.leads.filter((lead) => selected.includes(lead.id)).length;
+  const collectionSetup = {
+    campaignId: data.campaignId, keywordText: data.keywordText, location: data.location,
+    maxRecords: data.maxRecords, audienceDescription: data.audienceDescription,
+    sources: data.sources, criteriaSource: data.criteriaSource, findBusinessContacts,
   };
 
-  // Navigate directly to AI Recommendations instead of browser history.
-  const handleBackToRecommendations = () => {
-    if (isProvider) {
-      navigate(ROUTES.dashboard);
-      return;
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    const view = showHistory ? "history" : data.step === 1 ? "progress" : data.step === 2 ? "leads" : "setup";
+    if (view === "history") next.delete("view");
+    else next.set("view", view);
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [showHistory, data.step, searchParams, setSearchParams]);
+
+  function saveDraft() {
+    const { campaignId, keywordText, location, maxRecords, audienceDescription, apolloOptions, sources } = data;
+    try {
+      window.localStorage.setItem(draftKey, JSON.stringify({ campaignId, keywordText, location, maxRecords, audienceDescription, apolloOptions, sources, findBusinessContacts }));
+      data.setNotice("Draft saved on this browser.");
+    } catch {
+      data.setNotice("The draft could not be saved on this browser.");
     }
+  }
 
-    navigate(ROUTES.aiRecommendations);
-  };
+  function loadDraft() {
+    try {
+      const draft = JSON.parse(window.localStorage.getItem(draftKey));
+      if (!draft) return data.setNotice("No draft is saved on this browser.");
+      if (draft.campaignId && !data.selectCampaign(draft.campaignId)) {
+        return data.setNotice("This draft needs a campaign with an approved AI recommendation in saved history.");
+      }
+      data.setKeywordText(draft.keywordText);
+      data.setLocation(draft.location);
+      data.setMaxRecords(draft.maxRecords);
+      data.setAudienceDescription(draft.audienceDescription);
+      data.setApolloOptions(draft.apolloOptions);
+
+      setFindBusinessContacts(draft.findBusinessContacts !== false);
+      if (Array.isArray(draft.sources)) data.setSources(draft.sources);
+      data.setNotice("Draft restored.");
+    } catch {
+      data.setNotice("The draft could not be restored.");
+    }
+  }
+
+  async function handleLogout() {
+    await logout();
+    navigate(ROUTES.home, { replace: true });
+  }
 
   return (
-    <PanelShell
-      config={config}
-      user={user}
-      onLogout={handleLogout}
-    >
-      <div className="de-page">
-
-        {/* PAGE HEADER */}
-
+    <PanelShell config={PANEL_CONFIG[USER_ROLES.business]} user={user} onLogout={handleLogout}>
+      <div className="de-page de-business-workspace">
+        {step === 0 && (
+          <Link to={ROUTES.aiRecommendations} className="de-btn de-btn--text de-setup-back"><ArrowLeft size={16} /> Back to AI Recommendations</Link>
+        )}
         <div className="de-page-head">
           <div>
-            <span className="de-eyebrow">DATA WORKSPACE</span>
-
             <h1>Data &amp; Enrichment</h1>
-
-            <p>
-              Discover relevant public data, enrich eligible contacts
-              and prepare better leads.
-            </p>
+            <p>Find public business listings, review the results and save the leads you want.</p>
           </div>
-
           <div className="de-head-actions">
-            <span className="de-run-pill">
-              <Activity size={14} />
-              {collecting ? "Collection running" : "Demo workspace"}
-            </span>
-
-            <button
-              type="button"
-              className="de-btn de-btn--outline"
-              onClick={() => {
-                setStep(0);
-                setNotice("");
-              }}
-            >
-              <RefreshCw size={15} />
-              New run
-            </button>
+            {collecting && <span className="de-run-pill"><Activity size={14} /> Collection running</span>}
+            {!showHistory && <button type="button" className="de-btn de-btn--outline" disabled={collecting || data.loading || data.saving} onClick={() => {
+              setPage(0);
+              data.setStep(0);
+              data.selectCampaign(data.campaignId);
+            }}>
+              <RefreshCw size={15} /> New run
+            </button>}
           </div>
         </div>
 
-        <StageHeader
-          step={step}
-          onStep={(value) => {
-            setStep(value);
-            setNotice("");
-          }}
-        />
+        <StageHeader step={step} onStep={(index) => {
+          setShowHistory(index === -1);
+          if (index !== -1) data.setStep(index);
+        }} disabled={(index) =>
+          index !== -1 && (data.loading || (index === 0 && collecting) || (index === 1 && !job) || (index === 2 && !finished && !data.leads.length))
+        } />
 
-        {notice && (
+        {showHistory && <OpportunitySavedHistory api={businessHistoryService} runLabel="collection" itemLabel="Business lead"
+          formatDate={(value) => new Date(value).toLocaleString()}
+          onNewScan={() => {
+            setShowHistory(false);
+            data.setStep(collecting ? 1 : 0);
+            if (!collecting && data.campaignId) data.selectCampaign(data.campaignId);
+          }} />}
+
+        {data.notice && (
           <div className="de-notice" role="status">
             <Info size={17} />
-            <span>{notice}</span>
-
-            <button
-              type="button"
-              onClick={() => setNotice("")}
-              aria-label="Dismiss"
-            >
-              <X size={15} />
-            </button>
+            <span>{data.notice}</span>
+            <button type="button" onClick={() => data.setNotice("")} aria-label="Dismiss"><X size={15} /></button>
           </div>
         )}
 
-        {/* STEP 1: DATA COLLECTION SETUP */}
-
-        {step === 0 && (
-          <>
-            <section className="de-intro-card">
-              <div className="de-intro-copy">
-                <span className="de-kicker">
-                  <Sparkles size={14} />
-                  APIFY + APOLLO WORKFLOW
-                </span>
-
-                <h2>Build a focused data collection run</h2>
-
-                <p>
-                  Set your discovery criteria first. You can review
-                  collected records before requesting contact enrichment.
-                </p>
-              </div>
-
-              <div className="de-intro-art">
-                <div className="de-orbit de-orbit--one" />
-                <div className="de-orbit de-orbit--two" />
-
-                <span>
-                  <Database size={30} />
-                </span>
-              </div>
-            </section>
-
-            <div className="de-setup-grid">
-
-              {/* DISCOVERY CRITERIA */}
-
-              <section className="de-card de-criteria">
-                <div className="de-card-heading">
-                  <div>
-                    <span className="de-section-label">
-                      STEP 1 · DISCOVERY CRITERIA
-                    </span>
-
-                    <h3>What data are you looking for?</h3>
-
-                    <p>
-                      Choose the source and describe your ideal audience.
-                    </p>
-                  </div>
-
-                  <span className="de-count-tag">
-                    Apify collection
-                  </span>
-                </div>
-
-                <span id="de-source-label" className="de-field-label">
-                  Data source
-                </span>
-
-                <div className="de-source-options" role="group" aria-labelledby="de-source-label">
-                  {(isProvider
-                    ? ["Instagram", "Facebook", "Public web"]
-                    : [
-                        "Business discovery",
-                        "LinkedIn",
-                        "Instagram",
-                        "Public web",
-                      ]
-                  ).map((item) => (
-                    <button
-                      type="button"
-                      key={item}
-                      className={cx(
-                        "de-source-chip",
-                        source === item && "is-selected"
-                      )}
-                      onClick={() => setSource(item)}
-                    >
-                      {item === "LinkedIn" || item === "Public web" ? (
-                        <Globe2 size={15} />
-                      ) : (
-                        <Database size={15} />
-                      )}
-
-                      {item}
-                    </button>
-                  ))}
-                </div>
-
-                <label className="de-field-label" htmlFor="de-keyword">
-                  Keywords and search terms
-                </label>
-
-                <div className="de-chip-input">
-                  {keywords.map((word) => (
-                    <span key={word}>
-                      {word}
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setKeywords((items) =>
-                            items.filter((x) => x !== word)
-                          )
-                        }
-                        aria-label={`Remove ${word}`}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-
-                  <input
-                    id="de-keyword"
-                    value={keywordInput}
-                    onChange={(e) => setKeywordInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        addKeyword();
-                      }
-                    }}
-                    placeholder="Add a keyword and press Enter"
-                  />
-
-                  <button
-                    type="button"
-                    className="de-add-keyword"
-                    onClick={addKeyword}
-                  >
-                    <Plus size={14} />
-                    Add
-                  </button>
-                </div>
-
-                <div className="de-form-row">
-                  <div>
-                    <label className="de-field-label" htmlFor="de-market">
-                      Target locations
-                    </label>
-
-                    <input
-                      id="de-market"
-                      className="de-input"
-                      value={market.join(", ")}
-                      onChange={(e) =>
-                        setMarket(
-                          e.target.value
-                            .split(",")
-                            .map((v) => v.trim())
-                            .filter(Boolean)
-                        )
-                      }
-                      placeholder="e.g. Lahore, Karachi"
-                    />
-
-                    <small>Separate locations with commas.</small>
-                  </div>
-
-                  <div>
-                    <label className="de-field-label" htmlFor="de-limit">
-                      Maximum records
-                    </label>
-
-                    <input
-                      id="de-limit"
-                      className="de-input"
-                      type="number"
-                      min="1"
-                      max="10000"
-                      value={maxRecords}
-                      onChange={(e) => setMaxRecords(e.target.value)}
-                    />
-
-                    <small>Set a reasonable collection limit.</small>
-                  </div>
-                </div>
-
-                <label className="de-field-label" htmlFor="de-audience">
-                  Audience / opportunity description
-                </label>
-
-                <textarea
-                  id="de-audience"
-                  className="de-textarea"
-                  rows="3"
-                  value={audience}
-                  onChange={(e) => setAudience(e.target.value)}
-                  placeholder="Describe the people, companies or public opportunities you want to find."
-                />
-
-                <div className="de-card-divider" />
-
-                <div className="de-card-heading de-card-heading--compact">
-                  <div>
-                    <h3>Apify collection scope</h3>
-                    <p>
-                      Choose the public record types relevant to this run.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="de-btn de-btn--outline de-btn--sm"
-                    onClick={() => navigate(ROUTES.apifyScrapers)}
-                  >
-                    Configure scrapers
-                    <ArrowRight size={14} />
-                  </button>
-                </div>
-
-                <div className="de-option-list">
-                  {[
-                    {
-                      key: "people",
-                      title: "Potential people / profiles",
-                      desc: "Public profile and identity signals",
-                    },
-                    {
-                      key: "businesses",
-                      title: "Business pages",
-                      desc: "Company and competitor information",
-                    },
-                    {
-                      key: "posts",
-                      title: "Relevant posts and discussions",
-                      desc: "Public content related to your keywords",
-                    },
-                  ].map((item) => (
-                    <div className="de-option-row" key={item.key}>
-                      <div>
-                        <strong>{item.title}</strong>
-                        <small>{item.desc}</small>
-                      </div>
-
-                      <ToggleSwitch
-                        checked={options[item.key]}
-                        onChange={() => toggleOption(item.key)}
-                        label={item.title}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* APOLLO ENRICHMENT */}
-
-              <aside className="de-side-stack">
-                <section className="de-card de-apollo-card">
-                  <div className="de-integration-title">
-                    <span className="de-integration-icon">
-                      <Building2 size={18} />
-                    </span>
-
-                    <div>
-                      <h3>Apollo enrichment</h3>
-                      <p>Enrich eligible people and companies</p>
-                    </div>
-
-                    <span className="de-soft-tag">Optional</span>
-                  </div>
-
-                  <div className="de-option-list">
-                    {[
-                      {
-                        key: "job",
-                        title: "Job title and company",
-                        desc: "Professional role and organization",
-                      },
-                      {
-                        key: "workEmail",
-                        title: "Work email",
-                        desc: "Available business email information",
-                      },
-                      {
-                        key: "phone",
-                        title: "Work phone",
-                        desc: "Available phone information",
-                      },
-                      {
-                        key: "skip",
-                        title: "Skip already enriched",
-                        desc: "Avoid repeat enrichment requests",
-                      },
-                    ].map((item) => (
-                      <div className="de-option-row" key={item.key}>
-                        <div>
-                          <strong>{item.title}</strong>
-                          <small>{item.desc}</small>
-                        </div>
-
-                        <ToggleSwitch
-                          checked={options[item.key]}
-                          onChange={() => toggleOption(item.key)}
-                          label={item.title}
-                        />
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="de-apollo-foot">
-                    <ShieldCheck size={15} />
-                    Apollo runs after you review the collected records.
-                  </div>
-                </section>
-
-                {/* RUN ESTIMATE */}
-
-                <section className="de-estimate-card">
-                  <div className="de-estimate-top">
-                    <span>RUN ESTIMATE</span>
-                    <CircleHelp size={15} />
-                  </div>
-
-                  <div className="de-estimate-metrics">
-                    <div>
-                      <strong>
-                        Up to {Number(maxRecords || 0).toLocaleString()}
-                      </strong>
-                      <small>Requested records</small>
-                    </div>
-
-                    <div>
-                      <strong>2 stages</strong>
-                      <small>Collect then enrich</small>
-                    </div>
-                  </div>
-
-                  <div className="de-estimate-note">
-                    <Clock3 size={14} />
-                    Actual volume and timing depend on source availability
-                    and API limits.
-                  </div>
-                </section>
-
-                <div className="de-responsible-note">
-                  <ShieldCheck size={16} />
-
-                  <span>
-                    Use only publicly accessible data and respect source
-                    terms, privacy rules and service limits. Contact
-                    details may not be available for every record.
-                  </span>
-                </div>
-              </aside>
-            </div>
-
-            {/* FOOTER ACTIONS */}
-
-            <div className="de-footer-actions">
-              <button
-                type="button"
-                className="de-btn de-btn--text"
-                onClick={handleBackToRecommendations}
-              >
-                <ArrowLeft size={16} />
-                {isProvider ? "Back to Dashboard" : "Back to AI Recommendations"}
-              </button>
-
-              {!isProvider && (
-                <button
-                  type="button"
-                  className="de-btn de-btn--outline"
-                  onClick={() => navigate(ROUTES.campaigns)}
-                >
-                  <Megaphone size={16} />
-                  Back to Campaigns
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="de-btn de-btn--outline"
-                onClick={() =>
-                  setNotice(
-                    "Your configuration is kept in this page for now. Draft persistence will be added with the backend."
-                  )
-                }
-              >
-                Save draft
-              </button>
-
-              <button
-                type="button"
-                className="de-btn de-btn--primary"
-                onClick={startCollection}
-                disabled={
-                  !keywords.length ||
-                  !audience.trim() ||
-                  Number(maxRecords) < 1
-                }
-              >
-                <Play size={15} />
-                Start collection
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </>
+        {step === 0 && job?.status === "failed" && apifyProgress.some(({ canRetry }) => canRetry) && (
+          <section className="de-card">
+            <SourceProgress progress={apifyProgress} leads={data.leads} onRetry={data.retrySource} retryDisabled={collecting} />
+          </section>
         )}
+        {data.loading ? <p role="status">Loading collection workspace…</p> : step === 0 && (
+          <form className="de-workflow-setup" onSubmit={(event) => {
+            event.preventDefault();
+            data.startCollection();
+          }}>
+            <div className="de-intro-card">
+              <div className="de-intro-copy">
+                <strong>Apify collection ? Apollo enrichment</strong>
+                <h2>Build a focused data collection run</h2>
+                <p>Find businesses in your selected locations, review the results, and enrich the leads you save.</p>
+              </div>
+              <div className="de-intro-art" aria-hidden="true"><span><Database size={32} /></span></div>
+            </div>
+            <div className="de-setup-columns">
+            <div className="de-setup-main de-card">
+            <div className="de-card-heading">
+              <div><h2>Collection setup</h2><p>Choose a campaign and search for businesses in your selected locations.</p></div>
 
-        {/* STEP 2: COLLECTION PROGRESS */}
+            </div>
+
+            <span className="de-field-label">Campaign</span>
+            <CollectionDropdown id="de-campaign" label="Campaign" value={data.campaignId}
+              options={[{ value: "", label: "Select a campaign with an approved plan" }, ...data.campaigns.map(({ id, name }) => ({
+                value: id, label: name || "Untitled campaign",
+              }))]} onChange={data.selectCampaign} />
+            {!data.loading && !data.campaigns.length && <p><Link to={ROUTES.aiRecommendations}>Approve an AI recommendation</Link> to make its campaign available here.</p>}
+            <p role="status">
+              {data.criteriaSource && `Prefilled from ${data.criteriaSource}`}
+            </p>
+
+            <span id="de-source-label" className="de-field-label">Data sources</span>
+            <div className="de-source-options" role="group" aria-labelledby="de-source-label">
+              {Object.entries(sources).map(([id, label]) => (
+                <label key={id} className={data.sources.includes(id) ? "de-source-chip is-selected" : "de-source-chip"}>
+                  <input type="checkbox" checked={data.sources.includes(id)} disabled={data.providers?.sources?.[id]?.preferences?.enabled === false} onChange={() => data.toggleSource(id)} />
+                  {id === "maps" ? <Database size={15} /> : <Globe2 size={15} />}
+                  {data.providers?.sources?.[id]?.preferences?.name || label}
+                </label>
+              ))}
+            </div>
+            <small>Choose one or more sources.</small>
+
+            <label className="de-field-label" htmlFor="de-keyword">Business search terms and keywords</label>
+            <textarea id="de-keyword" className="de-textarea" value={data.keywordText} onChange={(event) => data.setKeywordText(event.target.value)}
+              required rows={4} aria-describedby="de-keyword-hint" aria-invalid={Boolean(keywordError)} />
+            <small id="de-keyword-hint" className={keywordError ? "de-field-error" : undefined}>{keywordError || "Apify uses these business types and search phrases. Enter one per line, up to 20."}</small>
+
+            <div className="de-form-row">
+              <div>
+                <label className="de-field-label" htmlFor="de-market">Locations in Pakistan</label>
+                <textarea id="de-market" className="de-textarea" value={data.location}
+                  onChange={(event) => data.setLocation(event.target.value)}
+                  rows={3} aria-describedby="de-market-hint" aria-invalid={Boolean(locationError)}
+                  required minLength={2} maxLength={604} />
+                <small id="de-market-hint" className={locationError ? "de-field-error" : undefined}>{locationError || "Enter one city or area and city per line, up to five. Each location adds searches."}</small>
+              </div>
+              <div>
+                <label className="de-field-label" htmlFor="de-limit">Maximum records</label>
+                <input id="de-limit" className="de-input" type="number" min={1} max={1000} value={data.maxRecords} onChange={(event) => data.setMaxRecords(event.target.value)} aria-invalid={Boolean(data.limitError)} aria-describedby="de-limit-hint" required />
+                <small id="de-limit-hint" className={data.limitError ? "de-field-error" : undefined}>{data.limitError || "Up to 1,000 records across selected sources. Matches and source limits determine the final total."}</small>
+              </div>
+            </div>
+
+            <label className="de-field-label" htmlFor="de-audience">Audience / opportunity description *</label>
+            <textarea id="de-audience" className="de-textarea de-audience-input" rows={2} maxLength={1000} required
+              value={data.audienceDescription} onChange={(event) => data.setAudienceDescription(event.target.value)}
+              aria-invalid={Boolean(audienceError)} aria-describedby={audienceError ? "de-audience-error" : undefined} />
+            {audienceError && <small id="de-audience-error" className="de-field-error">{audienceError}</small>}
+            <section className="de-scope">  
+              <div className="de-card-heading">  
+                <h3>Apify collection scope</h3>  
+                <Link className="de-btn de-btn--outline de-btn--sm" to={ROUTES.apifyScrapers}
+                  state={{ draftKey, collectionSetup }}>Configure scrapers <ArrowRight size={14} /></Link>
+  
+              </div>  
+              <div className="de-option-row">  
+                <div><strong>Public business pages</strong><small>Business listings from selected sources.</small></div>  
+                <ToggleSwitch label="Collect public business pages" checked={collectBusinesses} onChange={setCollectBusinesses} />  
+              </div>  
+            </section>
+            </div>
+            <aside className="de-side-stack">
+              <section className="de-card de-apollo-settings">
+                <div className="de-integration-title"><span className="de-integration-icon"><Building2 size={21} /></span><h2>Apollo enrichment</h2></div>
+                <p>{data.providers?.apolloConfigured ? "Look up contacts for your selected results before saving." : apolloConnectionMessage}</p>
+                <div className="de-option-row">
+                  <div><strong>Find business contacts</strong><small>Use Apollo on selected businesses, including LinkedIn results with a company website.</small></div>
+                  <ToggleSwitch label="Find business contacts" checked={findBusinessContacts} onChange={setFindBusinessContacts} />
+                </div>
+                {findBusinessContacts && Object.entries({ role: "Job title and company", email: "Verified work email", phone: "Company office phone", mobile: "Apollo direct mobile (uses credits)", skip: "Skip already enriched" }).map(([key, label]) => (
+                  <div className="de-option-row" key={key}><strong>{label}</strong><ToggleSwitch label={label} checked={data.apolloOptions[key]}
+                    onChange={(checked) => data.setApolloOptions({ ...data.apolloOptions, [key]: checked })} /></div>
+                ))}
+              </section>
+              <section className="de-estimate-card">
+                <h3>Run estimate</h3>
+                <div className="de-estimate-metrics">
+                  <div><strong>Up to {Number(data.maxRecords || 0).toLocaleString()}</strong><small>Requested records</small></div>
+                  <div><strong>2 stages</strong><small>Collect then enrich</small></div>
+                </div>
+                <p className="de-estimate-note">Sources and API limits affect results and timing.</p>
+              </section>
+              <p className="de-responsible-note"><Info size={16} />Review collected leads, then select businesses to enrich with Apollo.</p>
+            </aside>
+            <div className="de-footer-actions de-setup-actions">
+              <Link to={ROUTES.campaigns} className="de-btn de-btn--text">Back to Campaigns</Link>
+              <button type="button" className="de-btn de-btn--outline" onClick={loadDraft}>Load draft</button>
+              <button type="button" className="de-btn de-btn--outline" onClick={saveDraft}>Save draft</button>
+              <button type="submit" className="de-btn de-btn--primary" disabled={!data.canStart}><Play size={15} /> Start collection</button>
+            </div>
+            </div>
+          </form>
+        )}
 
         {step === 1 && (
-          <>
+          <section aria-live="polite">
             <div className="de-live-head">
-              <div>
-                <span className="de-section-label">
-                  COLLECTION RUN · #03
-                </span>
-
-                <h2>Collecting public data</h2>
-
-                <p>{source} · {keywords.join(", ")}</p>
-              </div>
-
-              <span className="de-live-status">
-                <span />
-                {collecting ? "Demo run active" : "Run paused"}
-              </span>
+              <div><h2>Collection progress</h2><p>{(job?.keywords ?? data.keywords).join(", ")} ? {job?.location ?? data.location}</p></div>
+              {data.progressPaused && <span className="de-run-pill">Updates paused ? Apify still running</span>}
             </div>
-
             <div className="de-progress-grid">
-              <div className="de-progress-card">
-                <div className="de-progress-brand">
-                  <span className="de-integration-icon">
-                    <Database size={18} />
-                  </span>
-
-                  <div>
-                    <strong>Apify</strong>
-                    <small>Public data collection</small>
-                  </div>
-
-                  <span className="de-progress-state">
-                    {collecting ? "Collecting" : "Paused"}
-                  </span>
-                </div>
-
-                <div className="de-progress-line">
-                  <span style={{ width: "78%" }} />
-                </div>
-
-                <div className="de-progress-meta">
-                  <span>78% complete</span>
-                  <strong>6,842 records found</strong>
-                </div>
-              </div>
-
-              <div className="de-progress-card">
-                <div className="de-progress-brand">
-                  <span className="de-integration-icon de-integration-icon--gold">
-                    <Building2 size={18} />
-                  </span>
-
-                  <div>
-                    <strong>Apollo</strong>
-                    <small>Contact enrichment</small>
-                  </div>
-
-                  <span className="de-progress-state de-progress-state--gold">
-                    Queued
-                  </span>
-                </div>
-
-                <div className="de-progress-line de-progress-line--gold">
-                  <span style={{ width: "0%" }} />
-                </div>
-
-                <div className="de-progress-meta">
-                  <span>Waiting for review</span>
-                  <strong>Not started</strong>
-                </div>
-              </div>
+              <ProgressCard name="Apify" description="Public data collection" icon={Database}
+                status={finished ? (job.status === "cancelled" ? "Cancelled" : "Finished") : job?.status === "failed" ? "Failed" : "Collecting"}
+                count={apifyProgress.filter(({ status }) => !["starting", "queued", "running"].includes(status)).length}
+                total={apifyProgress.length || data.sources.length} />
+              <ProgressCard name="Apollo" description="Contact enrichment" icon={Building2} gold
+                status={data.enriching ? "Enriching" : apolloCount ? "Lookups available" : "Awaiting review"}
+                count={apolloCount} total={data.leads.length} />
             </div>
-
-            <section className="de-card de-live-table">
-              <div className="de-card-heading">
-                <div>
-                  <h3>Collection progress</h3>
-                  <p>Sample task breakdown for this demonstration.</p>
-                </div>
-
-                <span className="de-count-tag">Run #03</span>
-              </div>
-
+            <div className="de-card de-live-table">
+              <h3>Collection breakdown</h3>
               {[
-                {
-                  name: "Potential people",
-                  detail: "1,284 matched profiles",
-                  count: "3,420",
-                  pct: 88,
-                },
-                {
-                  name: "Public business pages",
-                  detail: "418 matched businesses",
-                  count: "842",
-                  pct: 64,
-                },
-                {
-                  name: "Relevant posts and discussions",
-                  detail: "Scanning public content",
-                  count: "2,580",
-                  pct: 76,
-                },
-                {
-                  name: "Job title and company",
-                  detail: "Waiting for Apollo",
-                  count: "—",
-                  pct: 0,
-                },
-                {
-                  name: "Work email and phone",
-                  detail: "Waiting for Apollo",
-                  count: "—",
-                  pct: 0,
-                },
-              ].map((item) => (
-                <div className="de-task-row" key={item.name}>
-                  <span className="de-task-icon">
-                    <Database size={15} />
-                  </span>
-
+                ["Business contacts", "Apollo contact lookup", data.leads.filter(({ apollo }) => apollo?.name).length, apolloState, apolloCount, data.leads.length],
+                ["Public business pages", "Business records available for review", data.leads.length, apifyState, completedSources, apifyProgress.length],
+                ["Job title and company", "Apollo contact details", data.leads.filter(({ apollo }) => apollo?.title || apollo?.company).length, apolloState, apolloCount, data.leads.length],
+                ["Work email and office phone", "Apollo contact details", data.leads.filter(({ apollo }) => apollo?.email || apollo?.phone).length, apolloState, apolloCount, data.leads.length],
+              ].map(([title, subtitle, count, status, done, total]) => (
+                <div key={title} className="de-task-row">
+                  <span className="de-task-icon"><Database size={17} /></span>
                   <div className="de-task-info">
-                    <strong>{item.name}</strong>
-                    <small>{item.detail}</small>
-
-                    <div className="de-mini-progress">
-                      <span style={{ width: `${item.pct}%` }} />
-                    </div>
+                    <strong>{title}</strong><small>{subtitle}</small>
+                    <progress aria-label={title + " progress"} max={Math.max(total, 1)}
+                      value={status === "Processing" && !done ? undefined : done} />
                   </div>
-
-                  <strong className="de-task-count">{item.count}</strong>
-
-                  <span
-                    className={cx(
-                      "de-task-status",
-                      item.pct === 0
-                        ? "is-queued"
-                        : item.pct === 100
-                        ? "is-done"
-                        : "is-running"
-                    )}
-                  >
-                    {item.pct === 0
-                      ? "Queued"
-                      : item.pct === 100
-                      ? "Complete"
-                      : "Processing"}
-                  </span>
+                  <strong className="de-task-count">{count ?? "?"}</strong>
+                  <span className="de-status" data-state={status.toLowerCase()}>{status}</span>
                 </div>
               ))}
-            </section>
-
+              <SourceProgress progress={apifyProgress} leads={data.leads} onRetry={data.retrySource} retryDisabled={collecting} />
+            </div>
             <div className="de-stat-grid">
-              <StatCard
-                icon={Users}
-                label="Duplicates detected"
-                value="312"
-                note="Merged during cleanup"
-                tone="gold"
-              />
-
-              <StatCard
-                icon={Clock3}
-                label="Incomplete records"
-                value="214"
-                note="Retained for review"
-                tone="blue"
-              />
-
-              <StatCard
-                icon={X}
-                label="Invalid / skipped"
-                value="47"
-                note="Not sent to enrichment"
-                tone="rose"
-              />
+              <StatCard icon={Users} tone="gold" label="Duplicates detected" value={countStat("duplicates")} note="Within each processed source" />
+              <StatCard icon={Clock} tone="blue" label="Incomplete records" value={data.leads.filter((lead) => !lead.location || !lead.website).length} note="Missing address or website" />
+              <StatCard icon={X} tone="rose" label="Invalid / skipped" value={countStat("skipped")} note="Excluded by source validation" />
             </div>
-
-            <div className="de-responsible-note">
-              <Info size={16} />
-              <span>
-                This is a frontend demonstration. Progress figures are
-                illustrative and are not returned by Apify.
-              </span>
-            </div>
-
-            {/* RECOVERY STATES */}
-
-            <section className="de-recovery-card">
-              <div>
-                <span className="de-section-label">RELIABILITY</span>
-
-                <h3>Provider issues &amp; recovery</h3>
-
-                <p>
-                  Preview how the interface will explain failed runs,
-                  API limits and incomplete results.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                className="de-btn de-btn--outline de-btn--sm"
-                onClick={() =>
-                  setShowRecovery((value) => !value)
-                }
-              >
-                {showRecovery
-                  ? "Hide recovery states"
-                  : "View recovery states"}
-
-                <ChevronDown size={14} />
-              </button>
-
-              {showRecovery && (
-                <div className="de-recovery-grid">
-                  <article className="de-recovery-item de-recovery-item--error">
-                    <strong>
-                      <X size={15} />
-                      Apify unavailable
-                    </strong>
-
-                    <p>
-                      We could not read the selected public data source.
-                      Your existing records have not been deleted.
-                    </p>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setNotice(
-                          "Retry is a visual demo only. The backend will handle provider retries."
-                        )
-                      }
-                    >
-                      Retry collection
-                    </button>
-                  </article>
-
-                  <article className="de-recovery-item de-recovery-item--warning">
-                    <strong>
-                      <Info size={15} />
-                      Apollo limit reached
-                    </strong>
-
-                    <p>
-                      Some records were collected but could not be enriched.
-                      Keep them and enrich later.
-                    </p>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setNotice(
-                          "You can continue with the collected records in this frontend demo."
-                        )
-                      }
-                    >
-                      Continue without enrichment
-                    </button>
-                  </article>
-
-                  <article className="de-recovery-item">
-                    <strong>
-                      <CheckCircle2 size={15} />
-                      Duplicates merged
-                    </strong>
-
-                    <p>
-                      Duplicate records are combined where a reliable
-                      match is available.
-                    </p>
-                  </article>
-
-                  <article className="de-recovery-item">
-                    <strong>
-                      <Search size={15} />
-                      No matches found
-                    </strong>
-
-                    <p>
-                      Try broader keywords, another supported source
-                      or a different location.
-                    </p>
-                  </article>
-                </div>
-              )}
-            </section>
-
             <div className="de-footer-actions">
-              <button
-                type="button"
-                className="de-btn de-btn--text"
-                onClick={() => setStep(0)}
-              >
-                <ArrowLeft size={16} />
-                Edit setup
-              </button>
-
+              <button type="button" className="de-btn de-btn--text" disabled={collecting} onClick={() => data.setStep(0)}><ArrowLeft size={16} /> Edit setup</button>
               <span className="de-footer-spacer" />
-
-              <button
-                type="button"
-                className="de-btn de-btn--outline"
-                onClick={() => {
-                  setCollecting(false);
-                  setNotice(
-                    "Demo run paused. Real run controls will be connected to the backend."
-                  );
-                }}
-              >
-                <Pause size={15} />
-                Pause
-              </button>
-
-              <button
-                type="button"
-                className="de-btn de-btn--outline de-btn--danger"
-                onClick={() => {
-                  setCollecting(false);
-                  setStep(0);
-                  setNotice(
-                    "Demo run cancelled. No API job was created."
-                  );
-                }}
-              >
-                Cancel run
-              </button>
-
-              <button
-                type="button"
-                className="de-btn de-btn--primary"
-                onClick={finishDemo}
-              >
-                Review collected leads
-                <ArrowRight size={16} />
-              </button>
+              <button type="button" className="de-btn de-btn--outline" disabled={job?.status !== "running" || data.cancelling} onClick={() => data.setProgressPaused(!data.progressPaused)}>{data.progressPaused ? "Resume updates" : "Pause updates"}</button>
+              <button type="button" className="de-btn de-btn--outline de-btn--danger" disabled={job?.status !== "running" || data.cancelling} onClick={data.cancelRun}>{data.cancelling ? "Cancelling?" : "Cancel run"}</button>
+              <button type="button" className="de-btn de-btn--primary" disabled={!finished && !data.leads.length} onClick={() => data.setStep(2)}>Review collected leads <ArrowRight size={16} /></button>
             </div>
-          </>
+          </section>
         )}
 
-        {/* STEP 3: ENRICHED LEADS */}
-
-        {step === 2 && (
+        {job && !data.starting && step === 2 && (
           <>
-            <div className="de-live-head">
-              <div>
-                <span className="de-section-label">
-                  RUN #03 · REVIEW RESULTS
-                </span>
-
-                <h2>Enriched leads</h2>
-
-                <p>
-                  Review records collected from public sources and
-                  their available enrichment details.
-                </p>
-              </div>
-
-              <span className="de-run-pill">
-                <BadgeCheck size={15} />
-                Sample results
-              </span>
-            </div>
-
-            <div className="de-result-summary">
-              <span>
-                <strong>{leads.length}</strong> Total records
-              </span>
-
-              <span>
-                <strong>
-                  {leads.filter((l) => l.status === "Enriched").length}
-                </strong>
-                Enriched
-              </span>
-
-              <span>
-                <strong>
-                  {leads.filter((l) => l.status === "Partial").length}
-                </strong>
-                Partial
-              </span>
-
-              <span>
-                <strong>
-                  {leads.filter((l) => l.status === "Not found").length}
-                </strong>
-                Not found
-              </span>
-            </div>
-
-            <section className="de-card de-leads-card">
-              <div className="de-card-heading de-leads-heading">
-                <div>
-                  <h3>Lead records</h3>
-                  <p>
-                    Select records to enrich or inspect their available details.
-                  </p>
-                </div>
-
-                <div className="de-table-actions">
-                  <button
-                    type="button"
-                    className="de-btn de-btn--outline de-btn--sm"
-                    onClick={handleExport}
-                  >
-                    <Download size={14} />
-                    Export CSV
-                  </button>
-
-                  <button
-                    type="button"
-                    className="de-btn de-btn--primary de-btn--sm"
-                    onClick={enrichSelected}
-                    disabled={!selected.length}
-                  >
-                    <RefreshCw size={14} />
-                    Enrich selected ({selected.length})
-                  </button>
-                </div>
-              </div>
-
-              <div className="de-table-toolbar">
-                <label className="de-search">
-                  <Search size={16} />
-
-                  <input
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search name, company or email"
-                  />
-                </label>
-
-                <button
-                  type="button"
-                  className="de-filter-btn"
-                  onClick={() => setShowFilters((v) => !v)}
-                >
-                  <SlidersHorizontal size={15} />
-                  Filter
-                  <ChevronDown size={14} />
+          <div className="de-result-summary">
+            <span><strong>{data.leads.length}</strong>Total records</span>
+            <span><strong>{data.leads.filter(({ apollo }) => apollo?.status === "enriched").length}</strong>Enriched</span>
+            <span><strong>{data.leads.filter(({ apollo }) => apollo?.status === "partial").length}</strong>Partial</span>
+            <span><strong>{data.leads.filter(({ apollo }) => apollo?.status === "no-match").length}</strong>Not found</span>
+          </div>
+          <section className="de-card de-leads-card">
+            <div className="de-card-heading de-leads-heading">
+              <div><h2>Enriched leads</h2><p>{(job.keywords ?? [job.keyword]).join(", ")} · {job.location} · {data.leads.length} found · {data.leads.filter((lead) => lead.saved).length} saved</p></div>
+              <div className="de-table-actions">
+              <button type="button" className="de-btn de-btn--primary de-btn--sm" onClick={data.handleExport} disabled={!data.canExport}>
+                <Download size={14} /> {selected.length ? "Export selected" : "Export CSV"}
+              </button>
+                {job.reviewRequired && finished && data.leads.length > 0 && (
+                <button type="button" className="de-btn de-btn--primary de-btn--sm" onClick={data.enrichResults}
+                  disabled={collecting || data.saving || data.enriching || !findBusinessContacts || !apolloSelectionCount || !data.providers?.apolloConfigured || !(data.apolloOptions.role || data.apolloOptions.email || data.apolloOptions.phone || data.apolloOptions.mobile)}>
+                  {data.enriching ? "Enriching..." : `Enrich selected with Apollo${apolloSelectionCount ? ` (${apolloSelectionCount})` : ""}`}
                 </button>
-
-                {showFilters && (
-                  <select
-                    className="de-filter-select"
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                  >
-                    <option>All</option>
-                    <option>Enriched</option>
-                    <option>Partial</option>
-                    <option>Not found</option>
-                  </select>
+                )}
+                {job.reviewRequired && ["completed", "cancelled"].includes(job.status) && (
+                  <>
+                    <button type="button" className="de-btn de-btn--primary de-btn--sm" disabled={!selected.length || data.enriching || data.saving} onClick={() => data.lookupEmail("fullenrich")}>Find email and phone with FullEnrich</button>
+                    <button type="button" className="de-btn de-btn--primary de-btn--sm" disabled={!selected.length || data.enriching || data.saving} onClick={() => data.lookupEmail("guess")}>Guess email</button>
+                  </>
+                )}
+                {job.reviewRequired && finished && data.leads.length > 0 && (
+                  <button type="button" className="de-btn de-btn--primary de-btn--sm" onClick={data.saveResults}
+                    disabled={collecting || data.saving || data.enriching || !apolloSelectionCount}>
+                    {data.saving ? "Saving…" : "Save selected leads"}
+                  </button>
                 )}
               </div>
-
-              <div className="de-table-wrap">
-                <table className="de-table">
-                  <thead>
-                    <tr>
-                      <th>
-                        <input
-                          type="checkbox"
-                          aria-label="Select all visible"
-                          checked={
-                            filteredLeads.length > 0 &&
-                            filteredLeads.every((l) =>
-                              selected.includes(l.id)
-                            )
-                          }
-                          onChange={(e) =>
-                            setSelected(
-                              e.target.checked
-                                ? [
-                                    ...new Set([
-                                      ...selected,
-                                      ...filteredLeads.map((l) => l.id),
-                                    ]),
-                                  ]
-                                : selected.filter(
-                                    (id) =>
-                                      !filteredLeads.some(
-                                        (l) => l.id === id
-                                      )
-                                  )
-                            )
-                          }
-                        />
-                      </th>
-
-                      <th>Lead</th>
-                      <th>Job title &amp; company</th>
-                      <th>Work email</th>
-                      <th>Phone</th>
-                      <th>Source</th>
-                      <th>Status</th>
-                      <th>Fit</th>
+            </div>
+            {step === 2 && apifyProgress.length > 0 && <SourceProgress progress={apifyProgress} leads={data.leads}
+              onRetry={data.retrySource} retryDisabled={collecting || data.saving} />}
+            <div className="de-table-toolbar">
+              <input aria-label="Search collected leads" className="de-input" placeholder="Search name, company, email or address" value={data.query} onChange={(event) => { setPage(0); data.setQuery(event.target.value); }} />
+              {job.sources?.filter((source) => sources[source]).length > 1 && (
+                <CollectionDropdown label="Filter results by source" value={data.sourceFilter}
+                  options={[{ value: "", label: "All sources" }, ...job.sources.filter((source) => sources[source]).map((source) => ({
+                    value: source, label: sources[source],
+                  }))]} onChange={(value) => { setPage(0); data.filterBySource(value); }} />
+              )}
+            </div>
+            {filteredLeads.length > 0 && (
+              <div className="de-results-actions">
+                <button type="button" className="de-btn de-btn--outline de-btn--sm"
+                  disabled={data.enriching} onClick={() => data.setSelected(filteredLeads.map(({ id }) => id))}>
+                  {filteredLeads.length === data.leads.length ? "Select all" : "Select all filtered"} ({filteredLeads.length})
+                </button>
+                <button type="button" className="de-btn de-btn--text de-btn--sm"
+                  disabled={!selected.length || data.enriching} onClick={() => data.setSelected([])}>
+                  Clear selection
+                </button>
+              </div>
+            )}
+            <div className="de-table-wrap">
+              <table className="de-table de-leads-table">
+                <thead><tr><th scope="col">Select</th><th scope="col">Lead</th><th scope="col">Job title &amp; company</th><th scope="col">Email</th><th scope="col">Phone</th><th scope="col">Website</th><th scope="col">Source</th><th scope="col">Status</th></tr></thead>
+                <tbody>
+                  {filteredLeads.slice(visiblePage * pageSize, (visiblePage + 1) * pageSize).map((lead) => (
+                    <tr key={lead.id} className={selected.includes(lead.id) ? "is-selected" : undefined}>
+                      <td><input type="checkbox" checked={selected.includes(lead.id)} onChange={() => data.toggleLead(lead.id)} aria-label={`Select ${lead.name}`} /></td>
+                      <td><div className="de-lead-identity">
+                        <span aria-hidden="true">{(lead.apollo?.name || lead.name).trim().split(/\s+/).slice(0, 2).map((word) => word[0]).join("").toUpperCase()}</span>
+                        <div><button type="button" className="de-btn de-btn--text" onClick={() => data.setActiveLead(lead)}>{lead.apollo?.name || lead.name}</button>
+                          {lead.apollo?.name && <small>{lead.name}</small>}</div>
+                      </div></td>
+                      <td className="de-lead-role">
+                        <strong>{lead.apollo?.title || lead.jobTitle || lead.apollo?.company || lead.company || "—"}</strong>
+                        {(lead.apollo?.title || lead.jobTitle) && (lead.apollo?.company || lead.company) && <small>{lead.apollo?.company || lead.company}</small>}
+                      </td>
+                      <td className="de-lead-email">
+                        <span className="de-email-value" title={lead.apollo?.email || lead.sourceEmail || undefined}>
+                          {lead.apollo?.email || lead.sourceEmail || lead.apollo?.emailCandidate || "—"}
+                        </span>
+                        {lead.apollo?.email && <small>{lead.apollo.emailSource || "Apollo"} · {lead.apollo.emailStatus || "verified"}</small>}
+                        {!lead.apollo?.email && !lead.sourceEmail && lead.apollo?.emailCandidate && <small>Unverified candidate</small>}
+                        {lead.apollo?.emailLookup?.message && <small>{lead.apollo.emailLookup.message}</small>}
+                        {lead.sourceEmail && !lead.apollo?.email && <small>Public source; not verified</small>}
+                      </td>
+                      <td>{businessPhones(lead).map(({ key, number, source, status }) => (
+                        <div key={key}><strong>{number}</strong><small>{[source, status].filter(Boolean).join(" · ")}</small></div>
+                      ))}
+                        {!lead.sourcePhone && !lead.apollo?.phone && !lead.apollo?.mobile && !lead.apollo?.apolloDirectPhones?.length && "—"}
+                        {lead.apollo?.apolloMobileLookup?.message && <small>{lead.apollo.apolloMobileLookup.message}</small>}
+                      </td>
+                      <td>{lead.website ? <a href={lead.website} target="_blank" rel="noreferrer">Website</a> : "—"}</td>
+                      <td><a href={lead.profileUrl} target="_blank" rel="noreferrer">{lead.source}</a></td>
+                      <td className="de-lead-status"><span className="de-status" data-state={lead.apollo?.status || "collected"}>{apolloLabels[lead.apollo?.status] || lead.status}</span>{lead.saved && <small>Saved to Leads</small>}</td>
                     </tr>
-                  </thead>
-
-                  <tbody>
-                    {filteredLeads.map((lead) => (
-                      <tr
-                        key={lead.id}
-                        onClick={() => setActiveLead(lead)}
-                      >
-                        <td onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={selected.includes(lead.id)}
-                            onChange={() => toggleLead(lead.id)}
-                            aria-label={`Select ${lead.name}`}
-                          />
-                        </td>
-
-                        <td>
-                          <div className="de-person">
-                            <span>
-                              {lead.name
-                                .split(" ")
-                                .map((n) => n[0])
-                                .join("")
-                                .slice(0, 2)}
-                            </span>
-
-                            <strong>{lead.name}</strong>
-                          </div>
-                        </td>
-
-                        <td>
-                          <strong>{lead.role}</strong>
-                          <small>{lead.company}</small>
-                        </td>
-
-                        <td>{lead.email}</td>
-                        <td>{lead.phone}</td>
-                        <td>{lead.source}</td>
-
-                        <td>
-                          <span
-                            className={cx(
-                              "de-status",
-                              lead.status === "Enriched"
-                                ? "is-good"
-                                : lead.status === "Partial"
-                                ? "is-warn"
-                                : "is-missing"
-                            )}
-                          >
-                            {lead.status}
-                          </span>
-                        </td>
-
-                        <td>
-                          <strong className="de-fit">
-                            {lead.score}%
-                          </strong>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-
-                {!filteredLeads.length && (
-                  <div className="de-empty">
-                    <Search size={22} />
-                    <strong>No matching records</strong>
-                    <span>
-                      Try another name or change the status filter.
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="de-table-foot">
-                <span>
-                  Showing {filteredLeads.length} of {leads.length} records
-                </span>
-
-                <span>
-                  Demo data · No external contact lookup performed
-                </span>
-              </div>
-            </section>
-
-            <div className="de-bottom-note">
-              <CheckCircle2 size={17} />
-
-              <span>
-                Review incomplete records before using them. Apollo may
-                not return contact details for every person or organization.
-              </span>
+                  ))}
+                </tbody>
+              </table>
+              {!filteredLeads.length && <p className="de-empty">{data.sourceFilter && !data.leads.some((lead) => lead.sourceId === data.sourceFilter)
+                ? `No businesses found from ${sources[data.sourceFilter]} in this run.`
+                : data.leads.length ? "No businesses match this search."
+                : collecting ? "Waiting for the remaining searches."
+                : apifyProgress.some(({ status }) => status === "failed" || status === "partial")
+                  ? "Some searches did not finish. Completed searches produced no matching businesses."
+                  : "No businesses matched the selected locations."}</p>}
             </div>
-
-            <div className="de-footer-actions">
-              <button
-                type="button"
-                className="de-btn de-btn--text"
-                onClick={() => setStep(1)}
-              >
-                <ArrowLeft size={16} />
-                Back to progress
-              </button>
-
-              <span className="de-footer-spacer" />
-
-              <button
-                type="button"
-                className="de-btn de-btn--outline"
-                onClick={() => setStep(0)}
-              >
-                <RefreshCw size={14} />
-                New collection
-              </button>
-
-              <button
-                type="button"
-                className="de-btn de-btn--primary"
-                onClick={() =>
-                  setNotice(
-                    "Lead Qualification hand-off will be enabled when its backend workflow is implemented."
-                  )
-                }
-              >
-                <Target size={15} />
-                Continue to Lead Qualification
-                <ArrowRight size={16} />
-              </button>
-            </div>
+            {filteredLeads.length > pageSize && (
+              <nav className="de-table-toolbar" aria-label="Results pages">
+                <button type="button" className="de-btn de-btn--outline" disabled={!visiblePage} onClick={() => setPage(visiblePage - 1)}>Previous</button>
+                <span>{visiblePage * pageSize + 1}?{Math.min((visiblePage + 1) * pageSize, filteredLeads.length)} of {filteredLeads.length}</span>
+                <button type="button" className="de-btn de-btn--outline" disabled={(visiblePage + 1) * pageSize >= filteredLeads.length} onClick={() => setPage(visiblePage + 1)}>Next</button>
+              </nav>
+            )}
+            {job.reviewRequired && finished && data.leads.length > 0 && (
+              <div className="de-table-toolbar">
+                <button type="button" className="de-btn de-btn--outline" disabled>Continue to Lead Qualification <ArrowRight size={15} /></button>
+              </div>
+            )}
+          </section>
+          <div className="de-footer-actions">
+            <button type="button" className="de-btn de-btn--text" onClick={() => data.setStep(1)}><ArrowLeft size={16} /> Back to progress</button>
+          </div>
           </>
         )}
 
-        {/* LEAD DETAILS DRAWER */}
-
-        {activeLead && (
-          <div
-            className="de-drawer-backdrop"
-            onClick={() => setActiveLead(null)}
-          >
-            <aside
-              className="de-drawer"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="de-drawer-head">
-                <div>
-                  <span className="de-section-label">LEAD DETAILS</span>
-                  <h3>{activeLead.name}</h3>
-                </div>
-
-                <button
-                  type="button"
-                  className="de-icon-button"
-                  onClick={() => setActiveLead(null)}
-                  aria-label="Close details"
-                >
-                  <X size={18} />
-                </button>
+        {!showHistory && activeLead && (
+          <section className="de-card" aria-label="Business details">
+            <div className="de-card-heading">
+              <div><h3>{activeLead.name}</h3><p>{activeLead.location || "Address unavailable"}</p></div>
+              <button type="button" className="de-btn de-btn--outline de-btn--sm" onClick={() => data.setActiveLead(null)}>Done</button>
+            </div>
+            {activeLead.postContent && <p>{activeLead.postContent}</p>}
+            {activeLead.website && <p><a href={activeLead.website} target="_blank" rel="noreferrer">Visit website</a></p>}
+            <a href={activeLead.profileUrl} target="_blank" rel="noreferrer">View original result</a>
+            {activeLead.apollo && <div className="de-branch-list">
+              <h4>Enriched contact details</h4>
+              <p>{apolloLabels[activeLead.apollo.status]}</p>
+              {[activeLead.apollo.name, activeLead.apollo.title, activeLead.apollo.company, activeLead.apollo.email].filter(Boolean).map((value, index) => <p key={index}>{value}</p>)}
+              {businessPhones(activeLead).map(({ key, number, source }) => <p key={key}><strong>{number}</strong> · {source}</p>)}
+            </div>}
+            {activeLead.sourceId === "linkedin" && (
+              <div className="de-branch-list">
+                <h4>LinkedIn branch locations</h4>
+                {activeLead.branches?.length ? (
+                  <ul>{activeLead.branches.map(({ address, matches, headquarters }, index) => (
+                    <li key={`${address}-${index}`}>
+                      <strong>{address || "Address not listed"}</strong>
+                      {headquarters && <span>Headquarters</span>}
+                      {matches.map((target) => (
+                        <span className="de-run-pill" key={target}>
+                          {target.split(",").filter((part) => !/^\s*(Pakistan|PK)\s*$/i.test(part)).length > 1 ? "Area match" : "City match"} · {target}
+                        </span>
+                      ))}
+                    </li>
+                  ))}</ul>
+                ) : <p>No branch locations available for this record.</p>}
               </div>
-
-              <div className="de-drawer-person">
-                <span>
-                  {activeLead.name
-                    .split(" ")
-                    .map((n) => n[0])
-                    .join("")
-                    .slice(0, 2)}
-                </span>
-
-                <div>
-                  <strong>{activeLead.role}</strong>
-                  <small>{activeLead.company}</small>
-                </div>
-              </div>
-
-              <div className="de-detail-list">
-                {[
-                  [Building2, "Company", activeLead.company],
-                  [Mail, "Email", activeLead.email],
-                  [Users, "Phone", activeLead.phone],
-                  [MapPin, "Location", activeLead.location],
-                  [Globe2, "Original source", activeLead.source],
-                  [BadgeCheck, "Enrichment status", activeLead.status],
-                ].map(([Icon, label, value]) => (
-                  <div key={label}>
-                    <span>
-                      <Icon size={15} />
-                      {label}
-                    </span>
-
-                    <strong>{value}</strong>
-                  </div>
-                ))}
-              </div>
-
-              <div className="de-drawer-tip">
-                <Info size={16} />
-
-                Only information available in the source or enrichment
-                response should be displayed here. Missing fields must
-                remain clearly marked.
-              </div>
-
-              <button
-                type="button"
-                className="de-btn de-btn--primary de-btn--full"
-                onClick={() => {
-                  setActiveLead(null);
-                  setNotice(
-                    "Lead detail reviewed. Approval and qualification actions will be wired in a later module."
-                  );
-                }}
-              >
-                Done
-              </button>
-            </aside>
-          </div>
+            )}
+          </section>
         )}
-
       </div>
     </PanelShell>
   );

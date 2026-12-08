@@ -1,8 +1,8 @@
 import { config } from "dotenv";
-import path from "path";
+import { fileURLToPath } from "node:url";
 
 // Load environment variables from server/.env (gitignored — kabhi commit na karein)
-config({ path: path.resolve(process.cwd(), ".env") });
+config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
 
 const required = ["MONGO_URI", "JWT_SECRET"];
 const missing = required.filter((key) => !process.env[key]);
@@ -10,6 +10,22 @@ if (missing.length) {
   console.error(`Missing required environment variables: ${missing.join(", ")}`);
   console.error("Check server/.env and fill in the values.");
   process.exit(1);
+}
+
+const opportunityGoogleActors = ["apify~google-search-scraper", "eiv~google-search-scraper"];
+const opportunityPrimaryActor = process.env.OPPORTUNITIES_GOOGLE_SEARCH_ACTOR_ID?.trim() ||
+  opportunityGoogleActors[0];
+if (!opportunityGoogleActors.includes(opportunityPrimaryActor)) {
+  throw new Error("OPPORTUNITIES_GOOGLE_SEARCH_ACTOR_ID must be a supported Google Search actor.");
+}
+const opportunityFallbackValue = process.env.OPPORTUNITIES_GOOGLE_SEARCH_FALLBACK_ACTOR_IDS;
+const opportunityFallbackActors = opportunityFallbackValue === undefined
+  ? opportunityGoogleActors.filter((actorId) => actorId !== opportunityPrimaryActor)
+  : opportunityFallbackValue.split(",").map((actorId) => actorId.trim()).filter(Boolean);
+if (opportunityFallbackActors.some((actorId) =>
+  !opportunityGoogleActors.includes(actorId) || actorId === opportunityPrimaryActor) ||
+  new Set(opportunityFallbackActors).size !== opportunityFallbackActors.length) {
+  throw new Error("OPPORTUNITIES_GOOGLE_SEARCH_FALLBACK_ACTOR_IDS must contain unique supported Google Search actors.");
 }
 
 export const env = Object.freeze({
@@ -21,6 +37,20 @@ export const env = Object.freeze({
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
   clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
   adminInviteCode: process.env.ADMIN_INVITE_CODE || "",
+  apify: {
+    token: process.env.APIFY_TOKEN?.trim() || "",
+    actorTimeoutSeconds: Number(process.env.APIFY_ACTOR_TIMEOUT_SECONDS) > 0
+      ? Number(process.env.APIFY_ACTOR_TIMEOUT_SECONDS)
+      : 900,
+    opportunities: Object.freeze({
+      primaryActorId: opportunityPrimaryActor,
+      fallbackActorIds: Object.freeze(opportunityFallbackActors),
+    }),
+  },
+  contactEnrichment: {
+    fullEnrichApiKey: process.env.FULLENRICH_API_KEY?.trim() || "",
+    openLeadsPython: process.env.OPENLEADS_PYTHON?.trim() || "python",
+  },
 
   mail: {
     host: process.env.BREVO_SMTP_HOST,
@@ -42,7 +72,9 @@ export const env = Object.freeze({
   ai: {
     geminiApiKey: process.env.GEMINI_API_KEY || "",
     geminiModel: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-    requestTimeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS) || 25000,
+    requestTimeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS) > 0
+      ? Math.min(Math.floor(Number(process.env.AI_REQUEST_TIMEOUT_MS)), 2147483647) || 90000
+      : 90000,
     maxOutputTokens: Number(process.env.AI_MAX_OUTPUT_TOKENS) || 4096,
   },
 });

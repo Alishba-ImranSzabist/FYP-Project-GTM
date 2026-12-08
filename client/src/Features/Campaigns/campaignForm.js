@@ -1,4 +1,5 @@
-import { CAMPAIGN_LIMITS as L, CAMPAIGN_TIME_ZONE, STEPS } from "./campaignConfig";
+import { AUDIENCE_OPTIONS, CHANNEL_OPTIONS, OBJECTIVE_OPTIONS, CAMPAIGN_LIMITS as L, CAMPAIGN_TIME_ZONE, STEPS } from "./campaignConfig.js";
+import { hasMeaningfulText, MIN_CAMPAIGN_DAYS, minimumCampaignEndDate } from "../../utils/wizardValidation.js";
 
 /**
  * Pure form logic (no React): empty values, API <-> form conversion and validation.
@@ -7,7 +8,6 @@ import { CAMPAIGN_LIMITS as L, CAMPAIGN_TIME_ZONE, STEPS } from "./campaignConfi
  * This file only repeats the quick checks that give instant feedback:
  *   - draft  (strict = false): blocks a bad name, budget or date order. A draft may be incomplete.
  *   - launch (strict = true):  also requires every field a campaign needs to run.
- * Text length is already limited by `maxLength` on the inputs, so it is not re-checked here.
  * Anything the server still rejects is shown through normalizeErrors / firstStepWithError below.
  */
 
@@ -122,7 +122,7 @@ export function isValidCampaignDate(value) {
 }
 
 /** Live checks only for fields with a value. Blank required fields are checked on Next/Launch. */
-export function validateBudgetAndDates(values, today = campaignToday()) {
+export function validateBudgetAndDates(values, today = campaignToday(), enforceDuration = true) {
   const errors = {};
 
   if (!values.budgetAiSuggested && values.budget !== "") {
@@ -148,19 +148,47 @@ export function validateBudgetAndDates(values, today = campaignToday()) {
     errors.endDate = values.endDate === values.startDate
       ? "Start date and end date cannot be the same. Choose a later end date."
       : "End date must be after the start date.";
+  } else if (enforceDuration && validStart && values.startDate && values.endDate &&
+      values.endDate < minimumCampaignEndDate(values.startDate)) {
+    errors.endDate = `Campaigns must run for at least ${MIN_CAMPAIGN_DAYS} days.`;
   }
 
   return errors;
 }
 
+const choices = { objective: OBJECTIVE_OPTIONS, audienceType: AUDIENCE_OPTIONS, channels: CHANNEL_OPTIONS };
+const textFields = { name: 2, productName: 2, industry: 2, description: 10, audience: 5, interests: 2, extraNotes: 2 };
+const lists = { keywords: [L.keywords, L.keyword], targetLocations: [L.locations, L.location], channels: [CHANNEL_OPTIONS.length] };
+
+function validateContent(field, value, strict) {
+  if (choices[field] && !isBlank(value) && [value].flat().some((entry) => !choices[field].some((option) => option.value === entry))) {
+    return "Choose a valid option.";
+  }
+  if (lists[field]) {
+    const [maxItems, maxChars] = lists[field];
+    if (value.length > maxItems) return `You can add up to ${maxItems} entries.`;
+    if (maxChars && value.some((entry) => !entry.trim() || entry.trim().length > maxChars)) {
+      return `Each entry must contain 1 to ${maxChars} characters.`;
+    }
+    if (strict && maxChars && value.some((entry) => !hasMeaningfulText(entry))) return "Remove entries that lack meaningful text.";
+    if (strict && new Set(value.map((entry) => entry.trim().toLowerCase())).size !== value.length) return "Remove duplicate entries.";
+  }
+  if (textFields[field] && !isBlank(value)) {
+    if (value.trim().length > L[field]) return `Maximum ${L[field]} characters allowed.`;
+    if (strict && !hasMeaningfulText(value, textFields[field])) {
+      return field === "audience" ? "Describe your audience, for example Students or New parents." : "Enter meaningful text for this field.";
+    }
+  }
+}
+
 function validateFields(fields, values, strict) {
   const errors = {};
-  const liveErrors = validateBudgetAndDates(values);
+  const liveErrors = validateBudgetAndDates(values, undefined, strict);
   for (const field of fields) {
     const required = strict && isBlank(values[field]) ? REQUIRED_TO_LAUNCH[field] : undefined;
     const message = required || liveErrors[field]
       || (strict && field === "name" && values.name.trim().length < 2
-        ? "Enter a campaign name (2+ characters)." : undefined);
+        ? "Enter a campaign name (2+ characters)." : validateContent(field, values[field], strict));
     if (message) errors[field] = message;
   }
   return errors;

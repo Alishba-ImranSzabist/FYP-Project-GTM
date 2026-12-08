@@ -1,20 +1,23 @@
 import { Check } from "lucide-react";
 
 const STEPS = [
-  ["model", "AI setup"],
+  ["history", "Saved history"],
+  ["setup", "Choose service"],
   ["scanning", "Discover"],
   ["results", "Opportunities"],
-  ["contact", "Find contact"],
 ];
 
-export default function OpportunityStepNav({ stage }) {
+export default function OpportunityStepNav({ stage, onStep, hasRun = false }) {
   const activeIndex = STEPS.findIndex(([key]) => key === stage);
   return (
     <nav className="opp-steps" aria-label="Discovery steps">
       {STEPS.map(([key, label], index) => (
-        <div key={key} className={`opp-step ${index <= activeIndex ? "is-active" : ""} ${key === stage ? "is-current" : ""}`}>
-          <span>{index < activeIndex ? <Check size={14} /> : index + 1}</span>
-          <strong>{label}</strong>
+        <div key={key} className="opp-step-wrap">
+          <button type="button" className={`opp-step ${index <= activeIndex ? "is-active" : ""} ${key === stage ? "is-current" : ""}`}
+            aria-current={key === stage ? "step" : undefined} disabled={index > 1 && !hasRun} onClick={() => onStep(key)}>
+            <span>{index < activeIndex ? <Check size={14} /> : index + 1}</span>
+            <strong>{label}</strong>
+          </button>
           {index < STEPS.length - 1 && <i />}
         </div>
       ))}

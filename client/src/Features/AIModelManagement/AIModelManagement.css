@@ -202,6 +202,29 @@
 .aimm-panel__head h2 { color: var(--color-heading); font-size: var(--text-lg); }
 .aimm-panel__head p { margin-top: 0.2rem; color: var(--color-muted); font-size: var(--text-sm); }
 .aimm-panel__actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.aimm-gemini-model-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.65rem;
+  margin-bottom: 0.75rem;
+}
+.aimm-gemini-model-row .field { flex: 1 1 16rem; min-width: 0; }
+.aimm-gemini-model-row .field__label {
+  color: var(--color-black);
+  font-weight: var(--weight-semibold);
+}
+.aimm-gemini-model-row .field__input {
+  border: 1.5px solid var(--color-primary-deep);
+  background: var(--color-white);
+  color: var(--color-black);
+}
+.aimm-gemini-model-row .field__input:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.aimm-gemini-model-row input[type="checkbox"] { accent-color: var(--color-primary); }
+.aimm-gemini-form .btn--accent { box-shadow: none; }
 
 .aimm-form-grid {
   display: grid;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hasMeaningfulText, isPositiveServiceRate, validServiceLanguages } from "../../utils/wizardValidation.js";
 import {
   AVAILABILITY_OPTIONS,
   EXPERIENCE_LEVELS,
@@ -39,7 +40,7 @@ export function invalidRateMessage(value) {
   if (/^(?:(?:PKR|RS\.?|USD|EUR|GBP)\s*)?(?:[$€£]\s*)?0+(?:\.0+)?(?:\s*(?:per\s+\w+|\/\s*\w+))?$/i.test(trimmed)) {
     return "Rate must be greater than zero, or enter 'Negotiable'.";
   }
-  return null;
+  return isPositiveServiceRate(trimmed) ? null : "Enter a positive rate, price range, or 'Negotiable'.";
 }
 
 const serviceFields = z.object({
@@ -78,6 +79,17 @@ function checkServiceRules(service, ctx) {
   if (!service.keywords?.length) fail("keywords", "Add at least one keyword.");
   if (service.category === "other" && !service.customCategory) {
     fail("customCategory", "Tell us what kind of service this is.");
+  }
+  if (service.languages && !validServiceLanguages(service.languages)) {
+    fail("languages", "Enter valid language names separated by commas, such as Urdu, English.");
+  }
+  for (const [field, minimum] of Object.entries({ name: 2, description: 10, customCategory: 2 })) {
+    if ((field !== "customCategory" || service.category === "other") &&
+        service[field] && (field !== "name" || service[field].length >= 2) &&
+        !hasMeaningfulText(service[field], minimum)) fail(field, "Enter meaningful text for this field.");
+  }
+  for (const field of ["keywords", "targetMarket", "locations"]) {
+    if (service[field]?.some((value) => !hasMeaningfulText(value))) fail(field, "Remove entries that lack meaningful text.");
   }
   if (service.portfolioLink && !isValidPortfolioUrl(service.portfolioLink)) {
     fail("portfolioLink", "Enter a valid URL starting with https:// or http://");

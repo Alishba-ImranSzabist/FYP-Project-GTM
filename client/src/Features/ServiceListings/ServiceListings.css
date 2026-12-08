@@ -8,6 +8,39 @@
 /* Dropdown: same look as .field__input, with room for the arrow */
 .svc-select { appearance: auto; cursor: pointer; }
 
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .svc-select,
+  .svc-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .svc-select::picker(select) {
+    margin-block-start: .25rem;
+    padding: .25rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-white);
+    color: var(--color-heading);
+  }
+
+  .svc-select::picker-icon { color: var(--color-primary-deep); }
+
+  .svc-select option {
+    padding: .55rem .65rem;
+    border-radius: var(--radius-sm);
+  }
+
+  .svc-select option:is(:hover, :focus-visible) {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-deep);
+  }
+
+  .svc-select option:checked {
+    background: var(--color-primary-deep);
+    color: var(--color-white);
+  }
+}
+
 /* Wizard layout stays within its parent, even when a validation message appears. */
 .svc-wizard,
 .svc-wizard .cmp-form,

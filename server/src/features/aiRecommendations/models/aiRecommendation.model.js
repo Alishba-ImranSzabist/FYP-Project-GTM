@@ -53,6 +53,8 @@ const aiRecommendationSchema = new Schema(
     },
 
     // UI/API fields
+    campaignName: String,
+    hiddenFromHistoryAt: Date,
     overview: { type: Schema.Types.Mixed, required: true },
     sections: { type: [Schema.Types.Mixed], default: [] },
     modelId: { type: String, enum: ["fast", "detailed"], required: true },

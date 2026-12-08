@@ -1,5 +1,7 @@
 .cmp-location-picker {
-  max-width: 74rem;
+  width: 100%;
+  max-width: 76rem;
+  min-width: 0;
   margin-inline: auto;
 }
 
@@ -28,7 +30,7 @@
 #campaign-city-label { font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .cmp-location-picker__city {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   margin-bottom: 0.4rem;
 }
 .cmp-location-picker__city summary {
@@ -46,19 +48,25 @@
 }
 .cmp-location-picker__city summary::-webkit-details-marker { display: none; }
 .cmp-location-picker__city summary svg { color: var(--color-primary); }
-.cmp-location-picker__city ul {
+.cmp-location-picker__city-options {
   position: absolute;
   inset: calc(100% + 0.35rem) 0 auto;
-  margin: 0;
   padding: 0.3rem;
-  list-style: none;
-  max-height: 15rem;
-  overflow-y: auto;
   border: 1px solid var(--color-primary-deep);
   border-radius: var(--radius-md);
   background: var(--color-white);
   box-shadow: var(--shadow-md);
 }
+.cmp-location-picker__city-query {
+  width: 100%;
+  padding: .5rem .65rem;
+  border: 1px solid var(--color-primary-deep);
+  border-radius: var(--radius-sm);
+  background: var(--color-white);
+  color: var(--color-ink);
+}
+.cmp-location-picker__city ul { margin: .3rem 0 0; padding: 0; list-style: none; max-height: 15rem; overflow-y: auto; }
+.cmp-location-picker__whole-city { margin-bottom: .85rem; }
 .cmp-location-picker__city li button {
   width: 100%;
   padding: 0.5rem 0.65rem;
@@ -153,7 +161,7 @@
 .cmp-location-picker__map {
   position: relative;
   isolation: isolate;
-  min-height: 34rem;
+  min-height: clamp(23rem, calc(100dvh - 14rem), 34rem);
   border-inline-start: 1px solid var(--color-primary);
 }
 .cmp-location-picker__map > .leaflet-container {

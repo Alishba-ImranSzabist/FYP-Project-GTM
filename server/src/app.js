@@ -1,6 +1,8 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import dataEnrichmentRoutes from "./features/dataEnrichment/dataEnrichment.routes.js";
+import opportunityRoutes from "./features/opportunities/opportunity.routes.js";
 import cookieParser from "cookie-parser";
 
 import { env } from "./config/env.js";
@@ -51,6 +53,8 @@ app.use("/api/ai-recommendations", aiRecommendationRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/campaigns", campaignRoutes);
+app.use("/api/data-enrichment", dataEnrichmentRoutes);
+app.use("/api/opportunities", opportunityRoutes);
 app.use("/api/service-listings", serviceListingRoutes);
 app.use("/api/profiles", profileRoutes);
 

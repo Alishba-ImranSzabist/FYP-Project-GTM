@@ -1,170 +1,386 @@
 import { useNavigate } from "react-router-dom";
 import {
-  ArrowLeft, ArrowRight, BadgeCheck, Bookmark, Check, CheckCircle2,
-  ChevronRight, Clock3, ExternalLink, Filter, Mail, MapPin, Pause,
-  Play, Search, Send, SlidersHorizontal, Sparkles, Target, Users, Video, X,
+  ArrowLeft, ArrowRight, Building2, Clock3,
+  Database, Download, ExternalLink, Info, MapPin, Play, Search, ShieldCheck,
+  SlidersHorizontal, Users, X,
 } from "lucide-react";
 import useAuth from "../../Auth/Hooks/useAuth";
 import PanelShell from "../../Panel/components/PanelShell";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
+import { downloadCsv } from "../../../utils/downloadCsv";
+import { businessPhones } from "../../DataEnrichment/businessPhones";
+import ToggleSwitch from "../../DataEnrichment/components/ToggleSwitch";
 import useOpportunities from "../Hooks/useOpportunities";
 import OpportunityStepNav from "../Components/OpportunityStepNav";
 import OpportunityEmptyState from "../Components/OpportunityEmptyState";
+import OpportunitySavedHistory from "../Components/OpportunitySavedHistory";
+import OpportunityProgress from "../Components/OpportunityProgress";
 import "../Opportunities.css";
 
-const cx = (...values) => values.filter(Boolean).join(" ");
+function displayDate(value) {
+  if (!value) return "Date not provided";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function contactStatus(item) {
+  const contact = item.contact || {};
+  const lookups = [contact.emailLookup, contact.mobileLookup, item.websiteLookup, item.websiteContactLookup].filter(Boolean);
+  if (lookups.some((lookup) => lookup.status === "pending")) return ["Processing", "info"];
+  if (contact.emailLookup?.missingIdentity) return ["Needs review", "warn"];
+  const statusLabels = {
+    enriched: ["Enriched", "good"],
+    partial: ["Partial", "warn"],
+    "no-match": ["Not found", "missing"],
+    "needs-review": ["Needs review", "warn"],
+    "missing-domain": ["Company website required", "warn"],
+    unavailable: ["Unavailable", "missing"],
+  };
+  if (statusLabels[contact.status]) return statusLabels[contact.status];
+  if (contact.email || contact.mobile || contact.phone) return ["Enriched", "good"];
+  if (item.sourceDetails?.email || item.sourceDetails?.phone) return ["Public contact", "good"];
+
+  if (lookups.some((lookup) => ["needs-review", "rejected"].includes(lookup.status))) return ["Needs review", "warn"];
+  if (lookups.some((lookup) => ["not-found", "no-contact"].includes(lookup.status))) return ["Not found", "missing"];
+  if (lookups.some((lookup) => lookup.status === "unavailable")) return ["Unavailable", "missing"];
+  return ["Not checked", "neutral"];
+}
+
+function exportOpportunities(items) {
+  downloadCsv("gtm-opportunities.csv", [
+    "Opportunity", "Source URL", "Company", "Location", "Company website", "Person", "Profile URL",
+    "Email", "Email source", "Email verification", "Unverified email candidate",
+    "Office phone", "Mobile", "Public listing phone", "Status", "Source",
+  ], items.map((item) => {
+    const contact = item.contact || {};
+    const source = item.sourceDetails || {};
+    return [
+      item.name, item.sourceUrl, item.organizationName || source.organizationName || contact.company,
+      item.location, item.companyWebsite, contact.name || source.personName, contact.profileUrl || source.profileUrl,
+      contact.email || source.email, contact.email ? contact.emailSource : source.emailSource,
+      contact.email ? contact.emailStatus : source.email ? "Public source" : "",
+      contact.emailCandidates?.[0]?.email, contact.phone, contact.mobile, source.phone, contactStatus(item)[0], item.source || "Google Search",
+    ];
+  }));
+}
 
 export default function OpportunitiesPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const data = useOpportunities();
+  const data = useOpportunities(`gtm:opportunity-apollo:${user?.id || user?._id || "session"}`);
   const config = PANEL_CONFIG[USER_ROLES.serviceProvider];
+  const serviceDetails = data.run?.service || data.service;
+  const exportableResults = data.selectedIds.length
+    ? data.results.filter(({ id }) => data.selectedIds.includes(id))
+    : data.filtered;
 
   const handleLogout = async () => {
     await logout();
     navigate(ROUTES.home, { replace: true });
   };
 
-  const stepItems = [
-    ["model", "AI setup"],
-    ["scanning", "Discover"],
-    ["results", "Opportunities"],
-    ["contact", "Find contact"],
-  ];
-  const activeIndex = stepItems.findIndex(([key]) => key === data.stage);
-
   return (
     <PanelShell config={config} user={user} onLogout={handleLogout}>
-      <div className="opp-page">
-        <header className="opp-heading">
+      <main className="opp-page">
+        <header className="opp-page-head">
           <div>
             <span className="opp-eyebrow">SERVICE PROVIDER WORKSPACE</span>
-            <h1>{data.stage === "model" ? "Discover opportunities" :
-              data.stage === "scanning" ? "Finding opportunities" :
-              data.stage === "contact" ? "Find contact" : "Opportunities"}</h1>
-            <p>Find public requests that match your services, review the evidence and decide what to do next.</p>
+            <h1>Opportunity Discovery</h1>
+            <p>Find public requests for your active services, review the evidence, and save promising opportunities.</p>
           </div>
-          <span className="opp-live-pill"><span /> {data.status === "complete" ? "Scan complete" : "Demo workspace"}</span>
+          <div className="opp-head-actions">
+            {data.run && <span className={`opp-run-pill ${data.run.status === "completed" ? "is-complete" : ""}`}>
+              <span /> {data.run.status === "completed" ? "Scan complete" : data.run.status === "failed" ? "Scan failed" : "Scan in progress"}
+            </span>}
+            {data.stage !== "history" && <button type="button" className="opp-btn opp-btn--outline" disabled={data.loading || data.loadingRun || data.starting || data.run?.status === "starting" || data.run?.status === "running"} onClick={data.newScan}>
+              New scan
+            </button>}
+          </div>
         </header>
 
-        <OpportunityStepNav stage={data.stage} />
+        <OpportunityStepNav stage={data.stage}
+          onStep={data.setStage} hasRun={Boolean(data.run)} />
 
-        {data.notice && <div className="opp-notice" role="status"><CheckCircle2 size={17}/>{data.notice}<button onClick={() => data.setNotice("")} aria-label="Dismiss"><X size={15}/></button></div>}
-
-        {data.stage === "model" && (
-          <>
-            <section className="opp-intro">
-              <div><span className="opp-kicker"><Sparkles size={14}/> AI-POWERED DISCOVERY</span>
-                <h2>AI opportunity matching</h2>
-                <p>Gemini reviews public posts and stories for opportunities related to your service.</p>
-              </div>
-              <div className="opp-intro-icon"><Target size={34}/></div>
-            </section>
-
-            <section className="opp-card opp-service-summary">
-              <div className="opp-card-head">
-                <div><span className="opp-label">YOUR ACTIVE SERVICE</span><h3>{data.service}</h3></div>
-                <div className="opp-service-actions">
-                  <button className="opp-link-btn" onClick={() => navigate(ROUTES.services)}>Edit service <ExternalLink size={14}/></button>
-                  <button className="opp-config-btn" onClick={() => navigate(ROUTES.opportunityApifyScrapers)}><SlidersHorizontal size={14}/> Configure Apify scrapers</button>
-                </div>
-              </div>
-              <div className="opp-tags"><span>Video editing</span><span>Short films</span><span>Colour grading</span><span>Part-time</span><span>Urdu, English</span></div>
-            </section>
-
-            <section className="opp-model-card opp-model-card--single is-selected" aria-label="Selected AI model: Gemini">
-              <div className="opp-model-top">
-                <span className="opp-model-icon"><Sparkles size={19}/></span>
-                <span className="opp-selected-label"><CheckCircle2 size={15}/> Selected model</span>
-              </div>
-              <span className="opp-recommend">GEMINI · POWERED DISCOVERY</span>
-              <h3>Gemini</h3>
-              <p>Google Gemini · Your platform AI model</p>
-              <ul>
-                <li>Reviews relevant public posts and stories</li>
-                <li>Explains why each opportunity matches your service</li>
-                <li>Helps prioritise promising leads for your review</li>
-              </ul>
-              <div className="opp-model-meta">
-                <span><strong>Provider</strong> Google</span>
-                <span><strong>Model choice</strong> Managed by platform</span>
-              </div>
-              <small>AI matching is a recommendation. Review each result before taking action.</small>
-            </section>
-
-            <div className="opp-privacy"><CheckCircle2 size={16}/> We scan publicly available posts. You approve every message before it is sent. Gemini is the only AI model configured for opportunity matching.</div>
-            <div className="opp-actions"><button className="opp-btn opp-btn--ghost" onClick={() => navigate(ROUTES.services)}><ArrowLeft size={16}/> Back to My Services</button><button className="opp-btn opp-btn--primary" onClick={data.startScan}><Search size={16}/> Find opportunities <ArrowRight size={16}/></button></div>
-          </>
+        {data.notice && (
+          <div className="opp-notice" role="status">
+            <Info size={17} />
+            <span>{data.notice}</span>
+            <button type="button" onClick={() => data.setNotice("")} aria-label="Dismiss"><X size={15} /></button>
+          </div>
         )}
 
-        {data.stage === "scanning" && (
-          <section className="opp-card opp-scan">
-            <span className="opp-scan-icon"><Search size={25}/></span>
-            <span className="opp-eyebrow">DISCOVERY RUN · DEMO</span>
-            <h2>Finding opportunities</h2>
-            <p>Scanning public posts and stories for requests related to <strong>{data.service}</strong>.</p>
-            <div className="opp-scan-stats"><div><strong>12,480</strong><span>Public posts scanned</span></div><div><strong>86</strong><span>Possible opportunities</span></div><div><strong>24</strong><span>High matches (80+)</span></div></div>
-            <div className="opp-provider-progress">
-              <div><span className="opp-provider-logo"><Search size={17}/></span><div><strong>Apify</strong><small>Reading public posts and stories</small></div><em>Scanning</em></div>
-              <div className="opp-progress"><span style={{width:"82%"}}/></div><small>82% complete · illustrative demo progress</small>
+        {data.loading && <p className="opp-loading" role="status">Loading your active services and scraper settings…</p>}
+
+        {data.stage === "history" && <OpportunitySavedHistory
+          onNewScan={() => data.setStage("setup")} formatDate={displayDate}
+          onRemove={(updated) => data.setRun((current) => current?.id === updated.id ? updated : current)} />}
+
+        {!data.loading && data.stage === "setup" && (
+          <section className="opp-workflow">
+            {data.run && ["starting", "running"].includes(data.run.status) && (
+              <div className="opp-notice" role="status">
+                <Info size={17} />
+                <span>The current scan keeps running while you view setup. Scraper criteria apply to the next scan; Apollo options are used when you request enrichment.</span>
+              </div>
+            )}
+            <div className="opp-intro">
+              <div>
+                <span className="opp-kicker"><Search size={14} /> APIFY OPPORTUNITY SEARCH</span>
+                <h2>Find requests that fit your service</h2>
+                <p>Choose an active service and record limit. The scan uses that service’s description, keywords, and locations.</p>
+              </div>
+              <div className="opp-intro-icon"><Database size={30} /></div>
             </div>
-            <div className="opp-provider-progress">
-              <div><span className="opp-provider-logo opp-provider-logo--ai"><Sparkles size={17}/></span><div><strong>AI matching</strong><small>Scoring posts against your service</small></div><em>Scoring</em></div>
-              <div className="opp-progress"><span style={{width:"75%"}}/></div>
-              <small>75% complete · illustrative demo progress</small>
-            </div>
-            <div className="opp-actions"><button className="opp-btn opp-btn--ghost" onClick={() => data.setStage("model")}><ArrowLeft size={16}/> Back to model</button><button className="opp-btn opp-btn--outline" onClick={() => data.setNotice("Pause is a visual demo control; no live Apify task is running.")}><Pause size={15}/> Pause</button><button className="opp-btn opp-btn--primary" onClick={data.finishScan}>View opportunities <ArrowRight size={16}/></button></div>
+
+            {data.services.length === 0 ? (
+              <section className="opp-card opp-no-services">
+                <Building2 size={26} />
+                <h2>No active services yet</h2>
+                <p>Create and activate a service before searching for matching opportunities.</p>
+                <button type="button" className="opp-btn opp-btn--primary" onClick={() => navigate(`${ROUTES.serviceNew}?fresh=1`)}>
+                  Add a service <ArrowRight size={15} />
+                </button>
+              </section>
+            ) : (
+              <>
+                <div className="opp-setup-grid">
+                  <section className="opp-card opp-service-setup">
+                    <div className="opp-card-heading">
+                      <div><span className="opp-label">SCAN SETUP</span><h2>Choose a service</h2><p>Select which active service Apify should search opportunities for.</p></div>
+                      <span className="opp-count-tag">{data.services.length} active</span>
+                    </div>
+
+                    <label className="opp-field-label" htmlFor="opp-service">Active service</label>
+                    <select id="opp-service" className="opp-input" value={data.serviceId} onChange={(event) => data.selectService(event.target.value)} disabled={data.loadingRun}>
+                      {data.services.map((service) => <option key={service.id} value={service.id}>{service.name || "Untitled service"}</option>)}
+                    </select>
+
+                    {data.service && (
+                      <div className="opp-service-detail">
+                        <div className="opp-service-detail__head">
+                          <div><span className="opp-label">SERVICE DETAILS</span><h3>{data.service.name}</h3></div>
+                          <button type="button" className="opp-text-btn" onClick={() => navigate(ROUTES.serviceEdit.replace(":id", data.service.id))}>Edit service <ExternalLink size={13} /></button>
+                        </div>
+                        {data.service.description && <p>{data.service.description}</p>}
+                        <div className="opp-detail-row"><strong>Keywords</strong><div className="opp-tags">{(data.service.keywords || []).length
+                          ? data.service.keywords.map((keyword) => <span key={keyword}>{keyword}</span>)
+                          : <small>No service keywords saved</small>}</div></div>
+                        <div className="opp-detail-row"><strong>Locations</strong><div className="opp-tags">{(data.service.locations || []).length
+                          ? data.service.locations.map((location) => <span key={location}><MapPin size={11} /> {location}</span>)
+                          : <small>No locations saved</small>}</div></div>
+                      </div>
+                    )}
+
+                    <div className="opp-divider" />
+                    <label className="opp-field-label" htmlFor="opp-record-limit">Maximum records</label>
+                    <div className="opp-limit-row">
+                      <input id="opp-record-limit" className="opp-input" type="number" min="1" max={data.config?.maxResults || 1000} value={data.maxRecords} onChange={(event) => data.setMaxRecords(event.target.value)} />
+                      <small>Maximum {Number(data.config?.maxResults || 1000).toLocaleString()} results per scan.</small>
+                    </div>
+                    <div className="opp-scraper-link">
+                      <div><strong>Apify scrapers</strong><small>Google Search, LinkedIn and Instagram run separately, each with its own fallback.</small></div>
+                      <button type="button" className="opp-btn opp-btn--outline opp-btn--small" onClick={() => navigate(ROUTES.opportunityApifyScrapers)}>
+                        <SlidersHorizontal size={14} /> Configure
+                      </button>
+                    </div>
+                    <section className="opp-provider-card opp-apify-source">
+                      <div className="opp-provider-card__title">
+                        <span className="opp-provider-icon"><Database size={20} /></span>
+                        <div><span className="opp-label">DATA SOURCE</span><h3>Apify</h3></div>
+                        <span className={`opp-state ${data.config?.apifyConfigured ? "is-ready" : "is-offline"}`}>{data.config?.apifyConfigured ? "Ready" : "Unavailable"}</span>
+                      </div>
+                      <p>{data.config?.apifyConfigured
+                        ? `${data.config.actors?.filter(({ preferences }) => preferences.enabled).length || 0} scraper(s) enabled. Results are saved to this scan for review.`
+                        : "Apify is not configured on the server. Ask your administrator to check the server configuration."}</p>
+                      {data.config?.apifyConfigured && !data.config.actors?.some(({ preferences }) => preferences.enabled) &&
+                        <p className="opp-warning">Enable at least one scraper in Apify settings before starting a scan.</p>}
+                    </section>
+                  </section>
+
+                  <aside className="opp-setup-aside">
+                    <section className="opp-provider-card" aria-labelledby="opp-apollo-settings">
+                      <div className="opp-provider-card__title">
+                        <span className="opp-provider-icon"><Users size={20} aria-hidden="true" /></span>
+                        <div><h3 id="opp-apollo-settings">Apollo enrichment</h3></div>
+                      </div>
+                      {[
+                        ["role", "Job title and company"],
+                        ["email", "Verified work email"],
+                        ["phone", "Work phone (company office)"],
+                        ["skip", "Skip already enriched"],
+                      ].map(([key, label]) => (
+                        <div className="opp-apollo-option" key={key}>
+                          <span>{label}</span>
+                          <ToggleSwitch label={label} checked={data.apolloOptions[key]}
+                            onChange={(enabled) => data.setApolloOption(key, enabled)} />
+                        </div>
+                      ))}
+                      <p>Only missing enabled fields are checked when skip is on.</p>
+                    </section>
+                    <section className="opp-estimate-card">
+                      <span>SCAN SUMMARY</span>
+                      <div><strong>{Number(data.maxRecords || 0).toLocaleString()}</strong><small>Maximum records</small></div>
+                      <div><strong>{data.service?.keywords?.length || 0}</strong><small>Service keywords</small></div>
+                      <div><strong>{data.service?.locations?.length || 0}</strong><small>Target locations</small></div>
+                      <p>Actual results depend on public search data and scraper availability.</p>
+                    </section>
+                    <p className="opp-responsible-note"><ShieldCheck size={16} /> Review each public source before contacting anyone. Missing details are not invented.</p>
+                  </aside>
+                </div>
+                <div className="opp-actions">
+                  <button type="button" className="opp-btn opp-btn--ghost" onClick={() => navigate(ROUTES.services)}><ArrowLeft size={15} /> My Services</button>
+                  <span />
+                  <button type="button" className="opp-btn opp-btn--primary" disabled={!data.canStart} onClick={data.startScan}>
+                    <Play size={15} /> {data.starting ? "Starting scan…" : "Start opportunity scan"}
+                  </button>
+                </div>
+              </>
+            )}
           </section>
         )}
 
-        {data.stage === "results" && (
-          <>
-            <div className="opp-results-top"><div><span className="opp-eyebrow">DISCOVERY RESULTS</span><h2>Opportunities</h2><p>Review public posts and stories that may need your service. AI scores are suggestions, not guarantees.</p></div><span className="opp-run-tag">Run #03 · Demo</span></div>
-            <div className="opp-stats"><div><strong>12,480</strong><span>Public posts scanned</span></div><div><strong>86</strong><span>Possible opportunities</span></div><div><strong>24</strong><span>High matches (80+)</span></div></div>
-            <div className="opp-results-layout">
-              <section className="opp-results-list">
-                <div className="opp-toolbar">
-                  <div className="opp-tabs"><button className="is-active">All types</button><button onClick={() => data.setFilter("Collaboration")}>Collaboration</button><button onClick={() => data.setFilter("Public post")}>Public post</button></div>
-                  <label className="opp-search"><Search size={15}/><input value={data.search} onChange={(e) => data.setSearch(e.target.value)} placeholder="Search opportunities"/></label>
-                </div>
-                {data.filtered.map((item) => (
-                  <article className="opp-result-card" key={item.id}>
-                    <div className="opp-avatar">{item.name.split(" ").map((x) => x[0]).slice(0,2).join("")}</div>
-                    <div className="opp-result-main">
-                      <div className="opp-result-title"><div><h3>{item.name}</h3><small>{item.handle} · {item.posted}</small></div><span className={cx("opp-score", item.match < 80 && "is-medium")}>{item.match}<small> match</small></span></div>
-                      <p className="opp-result-category">{item.category} · <MapPin size={12}/> {item.location}</p>
-                      <blockquote>“{item.quote}”</blockquote>
-                      <div className="opp-tags">{item.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
-                      <div className="opp-why"><strong>WHY IT MATCHES</strong><ul>{item.reason.slice(0,2).map((reason) => <li key={reason}>{reason}</li>)}</ul></div>
-                      <div className="opp-result-actions"><button className="opp-btn opp-btn--primary opp-btn--small" onClick={() => data.openContact(item)}><Mail size={14}/> Find contact</button><button className="opp-btn opp-btn--outline opp-btn--small" onClick={() => data.saveOpportunity(item.id)}><Bookmark size={14}/> {item.saved ? "Saved" : "Save"}</button></div>
-                    </div>
-                  </article>
-                ))}
-                {!data.filtered.length && <OpportunityEmptyState />}
-              </section>
-              <aside className="opp-side-card"><span className="opp-label">YOUR SERVICE</span><h3><Video size={17}/> Video editing</h3><p>Reels, short films and colour grading</p><div className="opp-divider"/><span className="opp-label">MATCH SUMMARY</span><div className="opp-summary-row"><span>High match</span><strong>24</strong></div><div className="opp-summary-row"><span>Medium match</span><strong>38</strong></div><div className="opp-summary-row"><span>Needs review</span><strong>24</strong></div><button className="opp-btn opp-btn--outline opp-btn--full" onClick={() => data.setStage("model")}>Run another scan</button></aside>
+        {data.stage === "scanning" && (
+          <section className="opp-card opp-progress-panel" aria-live="polite">
+            <div className="opp-stage-heading">
+              <div><span className="opp-label">{data.run?.status === "completed" ? "DISCOVERY SUMMARY" : "LIVE SCAN"}</span>
+                <h2>{data.run?.status === "completed" ? "Discovery complete" : data.run?.status === "failed" ? "Scan failed" : "Searching for opportunities"}</h2>
+                <p>{serviceDetails?.name || "Selected service"} · Started {displayDate(data.run?.createdAt)}</p></div>
+              <span className={`opp-state ${data.run?.status === "completed" ? "is-ready" : data.run?.status === "failed" ? "is-offline" : "is-running"}`}>
+                <Clock3 size={14} /> {data.run?.actorStatus || data.run?.status || "Starting"}
+              </span>
             </div>
-            <div className="opp-actions"><button className="opp-btn opp-btn--ghost" onClick={() => data.setStage("model")}><ArrowLeft size={16}/> Back to model</button><span/><button className="opp-btn opp-btn--primary" onClick={() => data.setNotice("Select an opportunity and choose Find contact to continue.")}>Review selected <ArrowRight size={16}/></button></div>
-          </>
+            <OpportunityProgress run={data.run} apolloProgress={data.apolloProgress} />
+            <div className="opp-progress-summary">
+              {[
+                { label: "Results collected", value: data.run?.results?.length ?? 0, icon: Database, tone: "teal" },
+                { label: "Duplicates detected", value: data.run?.stats?.duplicates, icon: Users, tone: "gold" },
+                { label: "Incomplete records", value: data.run?.stats?.incomplete, icon: Clock3, tone: "blue" },
+                { label: "Invalid / skipped", value: data.run?.stats?.invalidSkipped, icon: X, tone: "rose" },
+              ].map(({ label, value, icon: Icon, tone }) => (
+                <div key={label}>
+                  <span className={`opp-stat-icon opp-stat-icon--${tone}`} aria-hidden="true"><Icon size={20} /></span>
+                  <div className="opp-stat-content">
+                    <span>{label}</span>
+                    <strong>{value ?? "—"}</strong>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="opp-actions">
+              <button type="button" className="opp-btn opp-btn--ghost" onClick={() => data.setStage("setup")}><ArrowLeft size={15} /> Open setup</button>
+              <span />
+              <button type="button" className="opp-btn opp-btn--outline" disabled={!data.run || ["starting", "running"].includes(data.run.status)} onClick={() => data.setStage("results")}>View opportunities <ArrowRight size={15} /></button>
+            </div>
+          </section>
         )}
 
-        {data.stage === "contact" && data.active && (
-          <>
-            <div className="opp-results-top"><div><span className="opp-eyebrow">APOLLO CONTACT ENRICHMENT</span><h2>Find contact</h2><p>Review available public and enriched contact details before deciding whether to reach out.</p></div><button className="opp-btn opp-btn--outline" onClick={data.backToResults}><ArrowLeft size={15}/> Back to opportunities</button></div>
-            <div className="opp-contact-grid">
-              <section className="opp-card opp-contact-card">
-                <div className="opp-contact-provider"><span className="opp-provider-logo"><CheckCircle2 size={17}/></span><strong>Contact found</strong><span>Demo data</span></div>
-                <div className="opp-contact-person"><div className="opp-avatar opp-avatar--large">{data.active.name.split(" ").map((x) => x[0]).slice(0,2).join("")}</div><div><h3>{data.active.name}</h3><p>{data.active.category}</p><small>{data.active.handle}</small></div></div>
-                <div className="opp-contact-fields"><div><span>Organization / profile</span><strong>{data.active.name}</strong></div><div><span>Work email</span><strong>{data.active.email || "Not found"}</strong></div><div><span>Phone</span><strong>{data.active.phone || "Not available"}</strong></div><div><span>Location</span><strong>{data.active.location}</strong></div></div>
-                <div className="opp-confidence"><span>Opportunity match confidence</span><strong>{data.active.match}%</strong><div className="opp-progress"><span style={{width:`${data.active.match}%`}}/></div></div>
-                <div className="opp-actions"><button className="opp-btn opp-btn--outline" onClick={data.backToResults}>Save for later</button><button className="opp-btn opp-btn--primary" onClick={() => data.setNotice("Outreach drafting will be connected after contact review and backend integration.")}><Send size={15}/> Draft outreach</button></div>
-              </section>
-              <aside className="opp-card opp-contact-status"><span className="opp-label">APOLLO LOOKUP</span><h3>Contact enrichment</h3><div className="opp-status-line"><CheckCircle2 size={16}/><span>Opportunity selected</span><strong>Done</strong></div><div className="opp-status-line"><CheckCircle2 size={16}/><span>Profile reviewed</span><strong>Done</strong></div><div className="opp-status-line"><Clock3 size={16}/><span>Contact verification</span><strong>Pending</strong></div><div className="opp-privacy"><CheckCircle2 size={15}/> Only available contact fields are shown. Missing information is not fabricated.</div></aside>
+        {data.stage === "results" && data.run && (
+          <section className="opp-results">
+            <div className="opp-stage-heading">
+              <div><span className="opp-label">SCAN RESULTS</span><h2>Opportunities</h2>
+                <p>{serviceDetails?.name || "Selected service"} · {displayDate(data.run.createdAt)} · {data.results.length} found</p></div>
+              <span className={`opp-state ${data.run.status === "completed" ? "is-ready" : "is-offline"}`}>{data.run.status === "completed" ? "Complete" : "Failed"}</span>
             </div>
-          </>
+
+            <section className="opp-card opp-results-card">
+              <div className="opp-card-heading opp-results-heading">
+                <div><h3>Public opportunities</h3><p>Select leads to save or find contacts. Guess email can use Apollo to find a person.</p></div>
+                <button type="button" className="opp-btn opp-btn--primary opp-btn--small"
+                  disabled={!exportableResults.length} onClick={() => exportOpportunities(exportableResults)}>
+                  <Download size={15} /> {data.selectedIds.length ? "Export selected" : "Export CSV"}
+                </button>
+              </div>
+              <div className="opp-table-toolbar">
+                <button type="button" className="opp-btn opp-btn--outline opp-btn--small" disabled={!data.filtered.length || data.bulkLookup} onClick={data.selectFiltered}>
+                  Select all ({data.filtered.length})
+                </button>
+                {data.selectedIds.length > 0 && <button type="button" className="opp-btn opp-btn--text opp-btn--small" disabled={data.bulkLookup} onClick={data.clearSelection}>Clear selection</button>}
+                <label className="opp-search"><Search size={15} /><input aria-label="Search opportunities" value={data.search} onChange={(event) => data.setSearch(event.target.value)} placeholder="Search title, company, location…" /></label>
+              </div>
+              {data.selectedIds.length > 0 && (
+                <div className="opp-bulk-actions" aria-label="Actions for selected leads">
+                  <strong>{data.bulkLookup
+                    ? `${data.bulkLookup.mode === "apollo" ? "Apollo" : data.bulkLookup.mode === "fullenrich" ? "FullEnrich" : "Email guess"}: ${data.bulkLookup.completed}/${data.bulkLookup.total}`
+                    : `${data.selectedIds.length} lead${data.selectedIds.length === 1 ? "" : "s"} selected`}</strong>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed"} onClick={data.saveSelected}>
+                    {data.saving ? "Saving…" : "Save selected leads"}
+                  </button>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed" || !data.hasApolloFields}
+                    title={data.hasApolloFields ? undefined : "Enable an Apollo field in Choose service"} onClick={() => data.lookupSelected("apollo")}>
+                    {data.bulkLookup?.mode === "apollo" ? "Apollo lookup…" : "Enrich by Apollo"}
+                  </button>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed"} onClick={() => data.lookupSelected("fullenrich")}>
+                    {data.bulkLookup?.mode === "fullenrich" ? "FullEnrich lookup…" : "FullEnrich email & phone"}
+                  </button>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed"} onClick={() => data.lookupSelected("guess")}>
+                    {data.bulkLookup?.mode === "guess" ? "Checking emails…" : "Guess email"}
+                  </button>
+                </div>
+              )}
+              <div className="opp-table-wrap">
+                <table className="opp-table opp-discovery-table">
+                  <thead><tr><th scope="col">Select</th><th scope="col">Opportunity</th><th scope="col">Company / location</th><th scope="col">Company website</th><th scope="col">Person / LinkedIn</th><th scope="col">Email</th><th scope="col">Office phone / mobile</th><th scope="col">Source</th><th scope="col">Status</th></tr></thead>
+                  <tbody>
+                    {data.filtered.map((item) => {
+                      const email = item.contact?.email || item.sourceDetails?.email || item.contact?.emailCandidates?.[0]?.email;
+                      const emailSource = item.contact?.email ? item.contact.emailSource : item.sourceDetails?.email ? item.sourceDetails.emailSource : "Unverified candidate";
+                      const emailLookup = item.contact?.emailLookup;
+                      const emailMessage = emailLookup?.source === "OpenLeads" && emailLookup.status === "needs-review"
+                        ? emailLookup.missingIdentity === "domain" ? "No official company website could be confirmed."
+                          : "No named contact was found for this company."
+                        : emailLookup?.message || item.contact?.message || "No email result yet";
+                      const phones = businessPhones({ apollo: item.contact, sourcePhone: item.sourceDetails?.phone, sourcePhoneLabel: item.sourceDetails?.phoneSource });
+                      const personName = item.contact?.name || item.sourceDetails?.personName;
+                      const profile = [item.contact?.profileUrl, item.sourceDetails?.profileUrl].find((url) =>
+                        /^https:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[a-z0-9_%.-]+(?:[/?#]|$)/i.test(url || ""));
+                      const [statusLabel, statusTone] = contactStatus(item);
+                      return (
+                        <tr key={item.id}>
+                          <td><input type="checkbox" checked={data.selectedIds.includes(item.id)} onChange={() => data.toggleSelected(item.id)} aria-label={`Select ${item.name}`} /></td>
+                          <td><div className="opp-table-title"><strong>{item.name}</strong></div>
+                            <small>{["Company prospect", "Instagram prospect"].includes(item.category) ? item.category : item.posted}</small></td>
+                          <td><strong>{item.organizationName || item.sourceDetails?.organizationName || item.contact?.company || "Company not listed"}</strong><small><MapPin size={11} /> {item.location || "Location not listed"}</small></td>
+                          <td>{item.companyWebsite
+                            ? <><a className="opp-source-link" href={item.companyWebsite} target="_blank" rel="noreferrer">Open website <ExternalLink size={12} /></a>
+                              {item.companyWebsiteSource && <small>{item.companyWebsiteSource}</small>}</>
+                            : "Not found"}</td>
+                          <td>
+                            <strong>{personName || "Name not found"}</strong>
+                            {profile && <small><a className="opp-source-link" href={profile} target="_blank" rel="noreferrer">LinkedIn profile <ExternalLink size={12} /></a></small>}
+                          </td>
+                          <td className="opp-email-cell">{email
+                            ? <><strong>{email}</strong><small>{emailSource || "Source not recorded"}{item.contact?.emailStatus ? ` · ${item.contact.emailStatus}` : ""}</small></>
+                            : <><span>Not found</span><small>{emailMessage}</small></>}</td>
+                          <td className="opp-phone-cell">
+                            {phones.length ? phones.map(({ key, number, source }) => <div key={key}><strong>{number}</strong><small>{source}</small></div>) : <span>Not found</span>}
+                            {item.contact?.mobileLookup?.message && <small>{item.contact.mobileLookup.message}</small>}
+                          </td>
+                          <td className="opp-result-source">
+                            <a href={item.sourceUrl} target="_blank" rel="noreferrer">{item.category === "Company prospect" ? (item.sourceUrl.startsWith("https://www.linkedin.com/showcase/") ? "LinkedIn Showcase page" : "LinkedIn company page") : item.source || "Google Search"} <ExternalLink size={12} /></a>
+                            {item.handle && <small>{item.handle}</small>}
+                          </td>
+                          <td><span className={`opp-status-tag opp-status-tag--${statusTone}`}>{statusLabel}</span></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {!data.filtered.length && <OpportunityEmptyState message={data.results.length ? "No opportunities match these filters." : data.run.status === "failed" ? "This scan did not complete successfully. Check the scan message above, then try again." : "No results were returned for this scan. Try another active service or review its keywords and locations."} />}
+              </div>
+            </section>
+
+            <div className="opp-actions">
+              <button type="button" className="opp-btn opp-btn--ghost" onClick={() => data.setStage("setup")}><ArrowLeft size={15} /> Back to setup</button>
+              <span />
+              <button type="button" className="opp-btn opp-btn--primary" disabled={data.run.status === "starting" || data.run.status === "running"} onClick={data.newScan}>
+                <Search size={15} /> Run another scan
+              </button>
+            </div>
+          </section>
         )}
-      </div>
+
+      </main>
     </PanelShell>
   );
 }
