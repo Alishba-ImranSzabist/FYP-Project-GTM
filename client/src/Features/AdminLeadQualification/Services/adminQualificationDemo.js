@@ -1,0 +1,3 @@
+export const demoRuns = Array.from({length: 30}, (_,i)=>({id:i+1,user:['Demo Imran','Demo Haroon','Demo Ali','Demo Sara'][i%4],workspace:['Demo FGH','Demo Studio','Demo Growth'][i%3],role:i%2?'Service':'Business',model:i%2?'Gemini 3.5':'Gemini Flash',leads:30+i%5*5,qualified:18+i%5*3,status:i%9===0?'Failed':i%7===0?'Processing':'Completed',credits:15+i%5,time:25+i,date:new Date(Date.now()-i*86400000).toISOString().slice(0,10)}));
+export const criteria={Business:['Campaign Fit','Target Audience Fit','Purchase Intent','Location Relevance','Contact Completeness'],Service:['Service Fit','Client Fit','Service Demand','Location Relevance','Contact Completeness']};
+export const defaults={Business:[30,25,20,15,10],Service:[30,20,25,10,15],enabled:true};

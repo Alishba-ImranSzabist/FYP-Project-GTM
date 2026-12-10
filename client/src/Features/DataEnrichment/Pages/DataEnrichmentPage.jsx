@@ -202,6 +202,7 @@ export default function DataEnrichmentPage() {
           index !== -1 && (data.loading || (index === 0 && collecting) || (index === 1 && !job) || (index === 2 && !finished && !data.leads.length))
         } />
 
+        {showHistory && <Link to={ROUTES.leadQualification} className="de-btn de-btn--outline">Continue to Lead Qualification <ArrowRight size={15} /></Link>}
         {showHistory && <OpportunitySavedHistory api={businessHistoryService} runLabel="collection" itemLabel="Business lead"
           formatDate={(value) => new Date(value).toLocaleString()}
           onNewScan={() => {
@@ -291,17 +292,25 @@ export default function DataEnrichmentPage() {
               value={data.audienceDescription} onChange={(event) => data.setAudienceDescription(event.target.value)}
               aria-invalid={Boolean(audienceError)} aria-describedby={audienceError ? "de-audience-error" : undefined} />
             {audienceError && <small id="de-audience-error" className="de-field-error">{audienceError}</small>}
-            <section className="de-scope">  
-              <div className="de-card-heading">  
-                <h3>Apify collection scope</h3>  
+            <section className="de-scope">
+  
+              <div className="de-card-heading">
+  
+                <h3>Apify collection scope</h3>
+  
                 <Link className="de-btn de-btn--outline de-btn--sm" to={ROUTES.apifyScrapers}
                   state={{ draftKey, collectionSetup }}>Configure scrapers <ArrowRight size={14} /></Link>
   
-              </div>  
-              <div className="de-option-row">  
-                <div><strong>Public business pages</strong><small>Business listings from selected sources.</small></div>  
-                <ToggleSwitch label="Collect public business pages" checked={collectBusinesses} onChange={setCollectBusinesses} />  
-              </div>  
+              </div>
+  
+              <div className="de-option-row">
+  
+                <div><strong>Public business pages</strong><small>Business listings from selected sources.</small></div>
+  
+                <ToggleSwitch label="Collect public business pages" checked={collectBusinesses} onChange={setCollectBusinesses} />
+  
+              </div>
+  
             </section>
             </div>
             <aside className="de-side-stack">
@@ -501,7 +510,7 @@ export default function DataEnrichmentPage() {
             )}
             {job.reviewRequired && finished && data.leads.length > 0 && (
               <div className="de-table-toolbar">
-                <button type="button" className="de-btn de-btn--outline" disabled>Continue to Lead Qualification <ArrowRight size={15} /></button>
+                <Link to={ROUTES.leadQualification} className="de-btn de-btn--outline">Continue to Lead Qualification <ArrowRight size={15} /></Link>
               </div>
             )}
           </section>
