@@ -1,9 +1,14 @@
-﻿import { useEffect } from "react";
+﻿import AdminLeadQualificationPage from "./Features/AdminLeadQualification/Pages/AdminLeadQualificationPage";
+import ServiceLeadQualificationPage from "./Features/ServiceLeadQualification/Pages/ServiceLeadQualificationPage";
+import MatchedLeadsPage from "./Features/MatchedLeads/Pages/MatchedLeadsPage";
+import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import SignupSuccessPage from "./Features/Panel/Pages/SignupSuccessPage";
 import ProfilePage from "./Features/Panel/Pages/ProfilePage";
 import ProfileSetupPage from "./Features/Panel/Pages/ProfileSetupPage";
 import ProtectedRoute from "./Features/Auth/components/ProtectedRoute";
+import LeadQualificationPage from "./Features/LeadQualification/Pages/LeadQualificationPage";
+import LeadPipelinePage from "./Features/LeadPipeline/Pages/LeadPipelinePage";
 import DashboardPage from "./Features/Dashboard/Pages/DashboardPage";
 import CampaignsPage from "./Features/Campaigns/Pages/CampaignsPage";
 import CampaignWizardPage from "./Features/Campaigns/Pages/CampaignWizardPage";
@@ -70,6 +75,7 @@ export default function App() {
         <Route path={ROUTES.apifyScrapers} element={guard(<ApifyScraperSettingsPage />, [business])} />
         <Route path={ROUTES.profileSetup} element={guard(<ProfileSetupPage />, [business, serviceProvider])} />
 
+        <Route path={ROUTES.adminLeadQualification} element={guard(<AdminLeadQualificationPage />, [admin])} />
         {/* Admin only: AI model management */}
         <Route path={ROUTES.aiModelManagement} element={guard(<AIModelManagementPage />, [admin])} />
         <Route path={ROUTES.aiProviderConfiguration} element={guard(<AIProviderConfigurationPage />, [admin])} />
@@ -78,6 +84,8 @@ export default function App() {
         <Route path={ROUTES.aiRecommendationConfiguration} element={guard(<AIRecommendationConfigurationPage />, [admin])} />
         <Route path={ROUTES.aiUsageLogs} element={guard(<AIUsageLogsPage />, [admin])} />
 
+        <Route path={ROUTES.leadQualification} element={guard(<LeadQualificationPage />, [business])} />
+        <Route path={ROUTES.leadPipeline} element={guard(<LeadPipelinePage />, [business])} />
         {/* Business only: campaigns */}
         <Route path={ROUTES.campaigns} element={guard(<CampaignsPage />, [business])} />
         <Route path={ROUTES.campaignNew} element={guard(<CampaignWizardPage />, [business])} />
@@ -85,6 +93,8 @@ export default function App() {
         <Route path={ROUTES.aiRecommendations} element={guard(<AIRecommendationsPage />, [business])} />
 
         {/* Service provider only: services */}
+        <Route path={ROUTES.serviceLeadQualification} element={guard(<ServiceLeadQualificationPage />, [serviceProvider])} />
+        <Route path={ROUTES.matchedLeads} element={guard(<MatchedLeadsPage />, [serviceProvider])} />
         <Route path={ROUTES.services} element={guard(<ServicesPage />, [serviceProvider])} />
         <Route path={ROUTES.opportunities} element={guard(<OpportunitiesPage />, [serviceProvider])} />
         <Route path={ROUTES.opportunityApifyScrapers} element={guard(<OpportunityApifySettingsPage />, [serviceProvider])} />

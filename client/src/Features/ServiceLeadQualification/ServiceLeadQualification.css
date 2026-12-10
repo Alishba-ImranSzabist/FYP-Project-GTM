@@ -1,0 +1,58 @@
+.slq-page{color:var(--color-ink);display:grid;gap:16px;min-width:0}.slq-page h1,.slq-page h2,.slq-page h3,.slq-page p{margin:0}.slq-page h1{font-size:28px}.slq-page h2{font-size:19px}.slq-page p,.slq-dialog p{color:var(--color-muted)}.slq-back{display:inline-flex;align-items:center;gap:8px;color:var(--color-primary);font-weight:600;text-decoration:none;width:fit-content}.slq-card,.slq-steps{background:var(--color-surface);border:1px solid var(--color-border);border-radius:14px;padding:20px;min-width:0}.slq-card{display:grid;gap:16px}.slq-row,.slq-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.slq-row label{flex:1;min-width:200px}.slq-page input:not([type=checkbox]),.slq-page select{border:1px solid var(--color-border-strong);border-radius:8px;padding:10px;background:var(--color-surface);color:var(--color-ink);font:inherit;max-width:100%}.slq-row label select{display:block;width:100%;margin-top:8px}.slq-btn,.slq-steps button{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--color-border-strong);border-radius:8px;padding:9px 13px;background:var(--color-surface);color:var(--color-ink);font:inherit;font-weight:600;cursor:pointer}.slq-primary{background:var(--color-accent);border-color:var(--color-accent)}.slq-btn:disabled,.slq-steps button:disabled{opacity:.5;cursor:not-allowed}.slq-steps{display:flex;gap:10px;flex-wrap:wrap}.slq-steps button{flex:1;border:0}.slq-steps span{display:grid;place-items:center;border-radius:50%;width:28px;height:28px;background:var(--color-accent-soft)}.slq-steps .active{background:var(--color-primary-soft);color:var(--color-primary)}.slq-steps .active span{background:var(--color-primary);color:white}.slq-scroll{overflow:auto}.slq-page table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}.slq-page th,.slq-page td{padding:13px 10px;border-bottom:1px solid var(--color-border);vertical-align:top}.slq-page th{background:var(--color-bg-alt);white-space:nowrap}.slq-page td small{display:block;color:var(--color-muted);margin-top:4px}.slq-page td svg,.slq-dialog svg{vertical-align:middle}.slq-page a,.slq-dialog a{color:var(--color-primary)}.slq-page input[type=checkbox]{accent-color:var(--color-primary)}.slq-search{display:flex;align-items:center;gap:8px;justify-content:flex-end}.slq-score,.slq-notice{background:var(--color-primary-soft);padding:16px;border-radius:10px}.slq-progress{text-align:center;justify-items:center;padding:35px;background:var(--color-primary-soft)}.slq-page progress,.slq-dialog progress{accent-color:var(--color-primary);width:100%;height:15px}.slq-criteria,.slq-stats{display:flex;gap:12px;flex-wrap:wrap;width:100%}.slq-criteria>div,.slq-stats>button{flex:1;min-width:125px;padding:15px;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface);color:var(--color-ink)}.slq-stats button{cursor:pointer;text-align:left}.slq-page [data-status]{padding:7px;border-radius:8px;background:var(--color-success-soft);color:var(--color-success)}.slq-page [data-status="Needs Review"]{background:var(--color-warning-soft);color:var(--color-warning)}.slq-page [data-status="Not Qualified"]{background:var(--color-danger-soft);color:var(--color-danger)}.slq-dialog{position:fixed;inset:0 0 0 auto;margin:0;height:100%;max-height:100%;width:min(480px,100%);max-width:100%;border:0;padding:24px;background:var(--color-surface);color:var(--color-ink);overflow:auto}.slq-dialog::backdrop{background:rgb(0 0 0 / .35)}.slq-dialog h3{margin-top:22px}.slq-meter{display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:8px;margin:12px 0;font-size:13px}.slq-history{border-bottom:1px solid var(--color-border);padding:12px 0}.slq-empty{padding:24px;text-align:center}
+
+/* Keep unavailable steps readable without enabling premature navigation. */
+.slq-steps button:disabled{opacity:1;color:var(--color-ink);cursor:not-allowed}
+.slq-campaign-picker{flex:1;min-width:200px}
+.slq-campaign-picker .air-picker__control>summary:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+.slq-campaign-picker .air-picker__options{z-index:20}
+
+/* Review table: consistent, single-line status badges. */
+.slq-page td:has(> span[data-status]) {
+  min-width: 150px;
+  vertical-align: middle;
+}
+.slq-page td > span[data-status] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 130px;
+  min-height: 34px;
+  padding: 6px 12px;
+  white-space: nowrap;
+  text-align: center;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.slq-page tr:has(> td > span[data-status]) > td {
+  vertical-align: middle;
+}
+
+/* Shared, scoped picker and table presentation. */
+.slq-page .air-picker{display:grid;gap:6px;min-width:0}
+.slq-page .air-picker__control{position:relative;min-width:0}
+.slq-page .air-picker__control>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:40px;padding:9px 12px;border:1px solid var(--color-primary);border-radius:10px;background:var(--color-surface);color:var(--color-ink);cursor:pointer;list-style:none;box-sizing:border-box}
+.slq-page .air-picker__control>summary::-webkit-details-marker{display:none}
+.slq-page .air-picker__control>summary svg{flex:none;color:var(--color-primary)}
+.slq-page .air-picker__control>summary:focus-visible,.slq-page .air-picker__options button:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+.slq-page .air-picker__options{position:absolute;top:calc(100% + 5px);left:0;right:0;min-width:100%;margin:0;padding:5px;list-style:none;background:var(--color-surface);border:1px solid var(--color-primary);border-radius:10px;z-index:40;box-sizing:border-box;max-height:220px;overflow:auto}
+.slq-page .air-picker__options button{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:9px;border:0;border-radius:7px;background:transparent;color:var(--color-ink);font:inherit;text-align:left;cursor:pointer}
+.slq-page .air-picker__options button:hover,.slq-page .air-picker__options button[aria-current=true]{background:var(--color-primary-soft);color:var(--color-primary)}
+.slq-review-toolbar{display:grid;grid-template-columns:minmax(180px,1.5fr) repeat(3,minmax(130px,1fr)) auto;gap:12px;align-items:end}
+.slq-review-toolbar input,.slq-review-toolbar>.slq-btn{min-height:40px;box-sizing:border-box}
+.slq-page .slq-review-table{min-width:860px;table-layout:auto}
+.slq-page .slq-review-table th,.slq-page .slq-review-table td{padding:12px 14px;vertical-align:middle;line-height:1.45}
+.slq-review-table th:nth-child(n+4),.slq-review-table td:nth-child(n+4){text-align:center;white-space:nowrap}
+.slq-review-table .slq-btn{white-space:nowrap;min-height:36px;padding:7px 12px}
+.slq-score-pill{display:inline-flex;align-items:center;justify-content:center;min-width:70px;padding:5px 10px;border-radius:999px;font-weight:700;font-size:12px;line-height:1.4;white-space:nowrap;box-sizing:border-box;background:#087d62;color:#fff}
+.slq-score-pill[data-band=medium]{background:#f5c451;color:#503700}.slq-score-pill[data-band=low]{background:#c73e50;color:#fff}
+@media(max-width:1100px){.slq-review-toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:600px){.slq-review-toolbar{grid-template-columns:1fr}}
+
+.slq-page .provider-opportunity-table{min-width:1080px;border:1px solid var(--color-border);table-layout:auto}.slq-page .provider-opportunity-table th,.slq-page .provider-opportunity-table td{border:1px solid var(--color-border);vertical-align:middle;padding:12px}.slq-page .provider-opportunity-table td{overflow-wrap:anywhere}.slq-page .provider-opportunity-table td:nth-child(2){min-width:190px}.slq-page .provider-opportunity-table td:nth-child(3){min-width:180px}.slq-page .provider-opportunity-table td:nth-child(6){min-width:170px}.slq-page .air-page{min-width:0}.slq-page .air-picker__options li{list-style:none}.slq-page .slq-search input{width:min(100%,360px)}
+
+/* Service workflow connectors and consistent step alignment. */
+.slq-page .slq-steps{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;padding:16px;overflow-x:auto}
+.slq-page .slq-steps button{flex:0 0 auto;min-width:0;padding:10px 6px;white-space:nowrap;font-size:clamp(12px,1.05vw,15px)}
+.slq-page .slq-steps button span{flex:0 0 28px;width:28px;height:28px}
+.slq-page .slq-steps .slq-step-line{flex:1 0 16px;height:1px;background:var(--color-border-strong);align-self:center}
+.slq-page .slq-steps .slq-step-line.is-complete{background:var(--color-primary)}
