@@ -1,5 +1,5 @@
 import { AUDIENCE_OPTIONS, CHANNEL_OPTIONS, OBJECTIVE_OPTIONS, CAMPAIGN_LIMITS as L, CAMPAIGN_TIME_ZONE, STEPS } from "./campaignConfig.js";
-import { hasMeaningfulText, MIN_CAMPAIGN_DAYS, minimumCampaignEndDate } from "../../utils/wizardValidation.js";
+import { hasMeaningfulText } from "../../utils/wizardValidation.js";
 
 /**
  * Pure form logic (no React): empty values, API <-> form conversion and validation.
@@ -121,8 +121,15 @@ export function isValidCampaignDate(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+export function minimumCampaignEndDate(startDate, today = campaignToday()) {
+  const earliestStart = isValidCampaignDate(startDate) && startDate > today ? startDate : today;
+  const nextDay = new Date(`${earliestStart}T00:00:00.000Z`);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  return nextDay.toISOString().split("T")[0].replace(/^\+0+/, "");
+}
+
 /** Live checks only for fields with a value. Blank required fields are checked on Next/Launch. */
-export function validateBudgetAndDates(values, today = campaignToday(), enforceDuration = true) {
+export function validateBudgetAndDates(values, today = campaignToday()) {
   const errors = {};
 
   if (!values.budgetAiSuggested && values.budget !== "") {
@@ -148,9 +155,6 @@ export function validateBudgetAndDates(values, today = campaignToday(), enforceD
     errors.endDate = values.endDate === values.startDate
       ? "Start date and end date cannot be the same. Choose a later end date."
       : "End date must be after the start date.";
-  } else if (enforceDuration && validStart && values.startDate && values.endDate &&
-      values.endDate < minimumCampaignEndDate(values.startDate)) {
-    errors.endDate = `Campaigns must run for at least ${MIN_CAMPAIGN_DAYS} days.`;
   }
 
   return errors;
@@ -183,7 +187,7 @@ function validateContent(field, value, strict) {
 
 function validateFields(fields, values, strict) {
   const errors = {};
-  const liveErrors = validateBudgetAndDates(values, undefined, strict);
+  const liveErrors = validateBudgetAndDates(values);
   for (const field of fields) {
     const required = strict && isBlank(values[field]) ? REQUIRED_TO_LAUNCH[field] : undefined;
     const message = required || liveErrors[field]

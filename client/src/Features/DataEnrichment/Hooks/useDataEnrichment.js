@@ -23,7 +23,6 @@ function readApolloOptions(settingsKey) {
 export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   const [searchParams, setSearchParams] = useSearchParams();
   const recommendationId = searchParams.get("recommendationId");
-  const openSetup = searchParams.get("view") === "setup";
   const requestedView = searchParams.get("view");
   const requestedStep = { progress: 1, leads: 2 }[requestedView] ?? 0;
   const [step, setStep] = useState(requestedStep);
@@ -31,7 +30,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   const [campaignId, setCampaignId] = useState("");
   const [keywordText, setKeywordText] = useState("");
   const [audienceDescription, setAudienceDescription] = useState("");
-  const [progressPaused, setProgressPaused] = useState(false);
+  const [pausedProgress, setPausedProgress] = useState(null);
   const [cancelling, setCancelling] = useState(false);
   const [location, setLocation] = useState("");
   const [requestedSources, setSources] = useState(["maps"]);
@@ -76,7 +75,10 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   const [activeLead, setActiveLead] = useState(null);
   const startingRef = useRef(false);
 
-  const collecting = starting || retrying || enriching || isActive(job);
+  const scraping = starting || retrying || isActive(job);
+  const collecting = scraping || enriching;
+  const stopping = cancelling || Boolean(job?.cancelling);
+  const progressPaused = Boolean(pausedProgress && isActive(job) && !stopping);
   const sources = requestedSources.filter((id) =>
     supportedSources.has(id) && providers?.sources?.[id]?.preferences?.enabled !== false);
   const jobId = job?.id;
@@ -132,8 +134,15 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
         setSources((latest.sources ?? [latest.source ?? "maps"]).filter((source) => supportedSources.has(source)));
         setJob(latest);
         setLeads(records);
-        if (!requestedView || requestedView === "setup") {
-          setStep(openSetup ? 0 : ["completed", "cancelled"].includes(latest.status) ? 2 : isActive(latest) ? 1 : 0);
+        if (isActive(latest)) {
+          setCampaignId(latest.campaignId);
+          setKeywordText((latest.keywords ?? [latest.keyword].filter(Boolean)).join("\n"));
+          setLocation(latest.location);
+          setMaxRecords(String(latest.maxRecords));
+          setAudienceDescription(latest.audienceDescription || "");
+        }
+        if (!requestedView) {
+          setStep(["completed", "cancelled"].includes(latest.status) ? 2 : isActive(latest) ? 1 : 0);
         }
         if (latest.errorMessage) setNotice(latest.errorMessage);
       }
@@ -166,10 +175,14 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
     return () => {
       active = false;
     };
-  }, [recommendationId, openSetup, restoredSetup]);
+  }, [recommendationId, restoredSetup]);
 
   useEffect(() => {
-    if (progressPaused || cancelling || !jobId || (!isActive({ status: jobStatus }) && !recoveryAt)) return;
+    if (!isActive(job)) setPausedProgress(null);
+  }, [jobStatus]);
+
+  useEffect(() => {
+    if (cancelling || !jobId || (!isActive({ status: jobStatus }) && !recoveryAt)) return;
     let cancelled = false;
     let timer;
     async function poll() {
@@ -185,7 +198,6 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
           setNotice(nextJob.errorMessage || "");
         } else if (nextJob.status === "failed") {
           setNotice(nextJob.errorMessage);
-          setStep(0);
         } else {
           setNotice(nextJob.errorMessage || "");
           timer = window.setTimeout(poll, 2000);
@@ -201,7 +213,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [jobId, jobStatus, recoveryAt, progressPaused, cancelling]);
+  }, [jobId, jobStatus, recoveryAt, cancelling]);
 
   function selectCampaign(id) {
     const campaign = campaigns.find((item) => item.id === id);
@@ -215,7 +227,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
     setStarting(true);
     setNotice("");
     setActiveLead(null);
-    setProgressPaused(false);
+    setPausedProgress(null);
     setStep(1);
     try {
       const result = await dataEnrichmentService.startRun({
@@ -278,7 +290,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   }
 
   async function saveResults() {
-    if (saving || !["completed", "cancelled", "failed"].includes(job?.status) || !job.reviewRequired) return;
+    if (collecting || saving || !["completed", "cancelled", "failed"].includes(job?.status) || !job.reviewRequired) return;
     const ids = selected.filter((id) => leads.some((lead) => lead.id === id));
     if (!ids.length) return;
     setSaving(true);
@@ -322,7 +334,8 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
 
   async function lookupEmail(mode) {
     if (collecting || saving || enriching || !job?.reviewRequired || !["completed", "cancelled"].includes(job.status)) return;
-    const ids = leads.filter(({ id }) => selected.includes(id)).map(({ id }) => id);
+    const ids = leads.filter(({ id, apollo }) => selected.includes(id) && (mode !== "fullenrich-email" || !apollo?.email))
+      .map(({ id }) => id);
     if (!ids.length) return;
     const provider = mode === "guess" ? "OpenLeads" : "FullEnrich";
     setEnriching(true);
@@ -361,17 +374,18 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
     setSources((items) => items.includes(id) ? items.filter((item) => item !== id) : [...items, id]);
 
   async function cancelRun() {
-    if (job?.status !== "running" || cancelling) return;
+    if (!isActive(job) || stopping) return;
     setCancelling(true);
+    setPausedProgress(null);
     try {
       const result = await dataEnrichmentService.cancelRun(job.id);
       setJob(result.job);
       setLeads(result.leads);
-      setNotice(result.job.status === "cancelled" ? "Collection cancelled. Finished results are available for review." : "Collection finished.");
+      setNotice(result.job.cancelling ? "Stopping the remaining searches. Finished results will stay available."
+        : result.job.status === "cancelled" ? "Collection cancelled. Finished results are available for review." : "Collection finished.");
     } catch (error) {
       setNotice(error.message || "Could not cancel the collection.");
     } finally {
-      setProgressPaused(false);
       setCancelling(false);
     }
   }
@@ -382,7 +396,9 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   }
 
   return {
-    audienceDescription, setAudienceDescription, progressPaused, setProgressPaused, cancelling, cancelRun,
+    audienceDescription, setAudienceDescription, progressPaused, scraping, stopping, cancelRun,
+    progressSnapshot: progressPaused ? pausedProgress : { job, leads },
+    toggleProgressUpdates: () => setPausedProgress(progressPaused ? null : { job, leads }),
     step, setStep, campaigns, campaignId, selectCampaign, keywordText, setKeywordText, keywords, keywordError, starting,
     location, setLocation, sources, setSources, toggleSource, sourceFilter, filterBySource, maxRecords, setMaxRecords, limitError, locationError, audienceError, loading, criteriaSource, collecting, canStart,
     job, query, setQuery, selected, setSelected, notice, setNotice, activeLead, setActiveLead,

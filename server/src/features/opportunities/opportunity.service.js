@@ -17,10 +17,12 @@ import {
   normalizeOpportunityResults,
   normalizeLinkedInOpportunities,
   normalizeInstagramOpportunities,
+  searchItems,
   readOpportunitySource,
   opportunitySearchLimits,
 } from "./opportunity.discovery.js";
 import { apifySources, buildFallbackInput, startWithFallback } from "../dataEnrichment/apifySources.js";
+import { capacityRetryAt } from "../dataEnrichment/serialQueue.js";
 import {
   crawlOfficialWebsiteContacts,
   crawlListingContacts,
@@ -51,20 +53,28 @@ export function opportunitySourceProgress(scan) {
     const attempts = sourceRun?.actorAttempts ?? scan.actorAttempts.filter(({ actorId }) => sourceForActor(actorId) === source);
     const latest = attempts.at(-1);
     const sourceName = sourceNames[source];
+    const found = scan.results.filter((result) => (result.source ?? "Google Search") === sourceName).length;
     let status = "not-included";
     if (sourceRun?.status === "queued") status = "queued";
+    else if (sourceRun?.status === "completed") status = "completed";
     else if (latest?.status === "SUCCEEDED") status = "completed";
     else if (latest && activeRun.actorRunId === latest.runId && activeRun.status === "running") {
       status = ["READY", "starting"].includes(activeRun.actorStatus) ? "queued" : "running";
     } else if (latest) status = "failed";
     else if (planned.length) status = ["completed", "failed"].includes(scan.status) ? "skipped" : "queued";
+    const noMatchMessage = status === "completed" && found === 0
+      ? sourceRun?.stats?.raw > 0
+        ? `${sourceRun.stats.raw} ${sourceRun.stats.raw === 1 ? "result was excluded" : "results were excluded"} by the service or target-location checks.`
+        : "Search completed, but no matching records were returned."
+      : "";
     return {
       source, status,
-      found: scan.results.filter((result) => (result.source ?? "Google Search") === sourceName).length,
+      found,
       actorId: latest?.actorId,
       fallback: Boolean(latest && planned.length && latest.actorId !== planned[0].actorId),
       message: sourceRun?.status === "queued" ? "Waiting for Apify capacity." :
-        latest?.error || (latest?.runId === activeRun.actorRunId && activeRun.pollFailures ? "Waiting to retry the Apify status check." : ""),
+        [latest?.error, latest?.runId === activeRun.actorRunId && activeRun.pollFailures
+          ? "Waiting to retry the Apify status check." : noMatchMessage].filter(Boolean).join(" "),
     };
   });
 }
@@ -166,17 +176,15 @@ async function findActiveService(userId, serviceId) {
   return service;
 }
 
-function actorRunPath(actorId) {
-  const timeout = Math.min(3600, Math.max(60, env.apify.actorTimeoutSeconds));
+function actorRunPath(actorId, source) {
+  const timeout = Math.min(source === "instagram" ? 300 : 3600, Math.max(60, env.apify.actorTimeoutSeconds));
   return `acts/${encodeURIComponent(actorId)}/runs?timeout=${timeout}&waitForFinish=0`;
 }
 
 async function launchActor(plan, scan) {
   const source = scraperSource(plan[0]);
   const maxScanRecords = scan.maxRecords ?? 50;
-  const sourceCount = new Set((scan.scraperPlan || plan).map(scraperSource)).size;
-  const limit = source === "web" ? maxScanRecords
-    : Math.max(1, Math.floor(maxScanRecords / sourceCount), maxScanRecords - scan.results.length);
+  const limit = scan.source ? Math.min(maxScanRecords, Math.max(3, scan.sourceLimit ?? maxScanRecords)) : maxScanRecords;
   const initialInput = source === "linkedin" ? buildOpportunityLinkedInInput(scan.service, limit) : {};
   const launched = await startWithFallback(plan.map(({ actorId }) => actorId), initialInput, async (actorId, input) => {
     const maxRecords = Math.min(limit, plan.find((actor) => actor.actorId === actorId).maxRecords ?? limit);
@@ -186,12 +194,12 @@ async function launchActor(plan, scan) {
         : { ...input, maxItems: maxRecords }
       : source === "instagram" ? buildOpportunityInstagramInput(scan.service, maxRecords, actorId === instagramActorIds[1])
       : buildGoogleSearchInput(scan.queries, maxRecords);
-    const response = await apify(actorRunPath(actorId), actorInput);
-    if (!response?.data?.id || !response.data.defaultDatasetId) {
-      throw new ApiError(502, "Apify did not return a run and dataset ID.");
+    const response = await apify(actorRunPath(actorId, source), actorInput, fetch, { retryCapacity: false });
+    if (!response?.data?.id) {
+      throw new ApiError(502, "Apify did not confirm the start with a run ID. Check Apify Console before retrying.");
     }
     return response.data;
-  }, (error) => [400, 404, 422].includes(error?.providerStatus));
+  }, (error) => [400, 404, 422].includes(error?.providerStatus), { retryOnConcurrency: false });
   return {
     ...launched,
     limit: Math.min(limit, plan[launched.actorIndex].maxRecords ?? limit),
@@ -242,7 +250,7 @@ export async function startOpportunityScan(userId, serviceId, maxRecords = 50) {
     const sources = [...new Set(scraperPlan.map(scraperSource))];
     scan.sourceRuns = sources.map((source, index) => ({
       source, status: "starting", stats: {}, actorAttempts: [],
-      maxRecords: Math.max(1, Math.floor(maxRecords / sources.length) + Number(index < maxRecords % sources.length)),
+      sourceLimit: Math.max(1, Math.floor(maxRecords / sources.length) + Number(index < maxRecords % sources.length)),
     }));
     await updateParallelSources(scan, (run) => launchNextActor(run, 0));
     if (scan.status === "failed") throw new ApiError(502, scan.errorMessage);
@@ -303,6 +311,7 @@ async function updateParallelSources(scan, update) {
     const { source } = state;
     const run = {
       ...state,
+      sourceLimit: state.sourceLimit ?? state.maxRecords,
       stats: { ...state.stats },
       actorAttempts: state.actorAttempts.map((attempt) => ({ ...attempt })),
       _id: scan._id,
@@ -310,6 +319,7 @@ async function updateParallelSources(scan, update) {
       serviceId: scan.serviceId,
       service: scan.service,
       queries: scan.queries,
+      maxRecords: scan.maxRecords,
       scraperPlan: scan.scraperPlan.filter((actor) => scraperSource(actor) === source),
       results: scan.results.filter((result) => (result.source ?? "Google Search") === sourceNames[source]),
     };
@@ -352,23 +362,28 @@ async function launchNextActor(scan, from) {
       scan.actorLimit = launched.limit;
       scan.pollFailures = 0;
       scan.actorStatus = launched.run.status || "READY";
+      scan.startRetries = 0;
+      scan.retryAt = undefined;
+      scan.retryFrom = undefined;
       scan.status = "running";
       scan.actorAttempts.push({ actorId: launched.actorId, runId: launched.run.id, status: scan.actorStatus });
       return;
     } catch (error) {
       const message = error.message?.slice(0, 500) || "Could not start this Apify source.";
-      scan.actorAttempts.push({ actorId: error.actorId || plan[index].actorId, status: "FAILED", error: message });
-      if (scan.source && ["concurrent-runs-limit-exceeded", "actor-memory-limit-exceeded"].includes(error.providerErrorType) &&
-        (scan.startRetries ?? 0) < 2) {
+      const atCapacity = ["concurrent-runs-limit-exceeded", "actor-memory-limit-exceeded"].includes(error.providerErrorType);
+      const retryAt = scan.source && atCapacity && capacityRetryAt(scan.startRetries);
+      if (retryAt) {
         scan.startRetries = (scan.startRetries ?? 0) + 1;
-        scan.retryAt = Date.now() + 25_000;
-        scan.retryFrom = index;
+        scan.retryAt = retryAt.getTime();
+        const blockedIndex = plan.findIndex(({ actorId }) => actorId === error.actorId);
+        scan.retryFrom = Math.max(index, blockedIndex);
         scan.status = "queued";
         scan.actorId = "";
         scan.actorRunId = "";
         scan.actorStatus = "READY";
         return;
       }
+      scan.actorAttempts.push({ actorId: error.actorId || plan[index].actorId, status: "FAILED", error: message });
       index = end;
     }
   }
@@ -404,6 +419,14 @@ async function syncActorRun(scan) {
       ? normalizeLinkedInOpportunities(rows, scan.service, maxRecords)
       : source === "instagram" ? normalizeInstagramOpportunities(rows, scan.service, maxRecords, scan.actorId === instagramActorIds[1])
       : normalizeOpportunityResults(rows, scan.service, maxRecords);
+    if (scan.source) {
+      const raw = source === "web" ? searchItems(rows).length : rows.length;
+      scan.stats.raw = (scan.stats.raw ?? 0) + raw;
+    } else if (scan.sourceRuns?.length) {
+      scan.sourceRuns = scan.sourceRuns.map((item) => item.source === source
+        ? { ...item, stats: { ...item.stats, raw: (item.stats?.raw ?? 0) + rows.length } }
+        : item);
+    }
     const known = await restoreKnownOpportunityContacts(scan, normalized.results);
     const results = new Map(scan.results.map((result) => [result.id, result]));
     for (const result of known) {
@@ -417,7 +440,9 @@ async function syncActorRun(scan) {
     const attempt = scan.actorAttempts.at(-1);
     if (attempt) attempt.status = "SUCCEEDED";
     let next = scan.actorIndex + 1;
-    while (next < plan.length && scraperSource(plan[next]) === source) next += 1;
+    if (normalized.results.length) {
+      while (next < plan.length && scraperSource(plan[next]) === source) next += 1;
+    }
     await launchNextActor(scan, next);
     return;
   }

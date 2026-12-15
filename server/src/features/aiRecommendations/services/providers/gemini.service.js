@@ -112,7 +112,9 @@ export async function generateWithGemini({
     }
   } catch (error) {
     if (error?.name === "TimeoutError" || error?.name === "AbortError") {
-      throw new ApiError(504, "Gemini took too long to respond. Please try again.");
+      const timeoutError = new ApiError(504, "Gemini took too long to respond. Please try again.");
+      timeoutError.fallbackReason = "timeout";
+      throw timeoutError;
     }
     console.warn("[Gemini] Connection failed", { model, code: error?.cause?.code });
     const connectionError = new ApiError(503, "Gemini is temporarily unreachable. Try again shortly.");

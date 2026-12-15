@@ -146,7 +146,7 @@ export const recommendationApiService = {
   models: () => request("/ai-recommendations/models"),
   get: (recommendationId) => request(`/ai-recommendations/${encodeURIComponent(recommendationId)}`),
 
-  generate: ({ campaign, model, geminiModel, recommendationStyle = "balanced", previousRecommendationId }) => {
+  generate: ({ campaign, model, aiModel, recommendationStyle = "balanced", previousRecommendationId }) => {
     if (!campaign?.id) {
       return Promise.reject(new ApiError("Select a saved campaign first."));
     }
@@ -156,7 +156,7 @@ export const recommendationApiService = {
       body: {
         campaignId: campaign.id,
         model,
-        geminiModel,
+        geminiModel: aiModel,
         recommendationStyle,
         previousRecommendationId,
       },

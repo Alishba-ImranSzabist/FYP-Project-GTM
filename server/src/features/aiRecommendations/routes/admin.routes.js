@@ -28,7 +28,7 @@ router.get("/usage", async (_req, res) => {
   const records = await AIRecommendation.aggregate([
     { $match: { createdAt: { $gte: since } } },
     { $group: {
-      _id: { userId: "$userId", provider: "$provider", modelName: { $ifNull: ["$providerModel", "$modelId"] } },
+      _id: { userId: "$userId", provider: "$provider", modelName: "$providerModel" },
       requestCount: { $sum: 1 },
       totalTokens: { $sum: { $ifNull: ["$usage.totalTokens", { $add: [
         { $ifNull: ["$usage.inputTokens", 0] },
@@ -48,7 +48,7 @@ router.get("/usage", async (_req, res) => {
   const attempts = await AIRecommendationAttempt.find({ createdAt: { $gte: since } })
     .sort({ createdAt: -1, _id: -1 })
     .limit(50)
-    .select("userId campaignName model providerStatus errorStatus outcome recommendationId totalTokens durationMs createdAt")
+    .select("userId campaignName requestedModel model providerStatus errorStatus modelFailures outcome recommendationId totalTokens durationMs createdAt")
     .lean();
   sendSuccess(res, { records, attempts });
 });

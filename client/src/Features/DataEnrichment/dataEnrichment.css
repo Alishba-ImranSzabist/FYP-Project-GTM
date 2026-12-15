@@ -211,6 +211,35 @@
   align-items: flex-start;
   gap: .4rem;
 }
+.de-source-progress-list { flex: 1 1 100%; width: 100%; }
+.de-source-notices {
+  display: grid;
+  flex: 1 1 100%;
+  gap: .4rem;
+  min-width: 0;
+  width: 100%;
+  padding: .15rem .35rem .2rem;
+}
+.de-source-notice {
+  min-width: 0;
+  padding: .55rem .7rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-cream-50);
+  color: var(--color-body);
+  font-size: .72rem;
+  line-height: 1.45;
+}
+.de-source-notice summary {
+  display: flex;
+  align-items: flex-start;
+  gap: .35rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.de-source-notice summary svg { flex: none; margin-top: 1px; color: var(--color-primary); }
+.de-source-notice summary strong { flex: none; color: var(--color-heading); }
+.de-source-notice p { margin: .5rem 0 0 1.2rem; color: var(--color-muted); overflow-wrap: anywhere; }
 .de-source-issue {
   max-width: 34rem;
   color: var(--color-danger);
@@ -228,6 +257,7 @@
   gap: 1.25rem;
   align-items: start;
 }
+.de-setup-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
 .de-business-workspace .de-intro-card :is(h2, p, strong) { color: var(--color-white); }
 .de-apollo-panel {
   padding: 1rem;
@@ -292,6 +322,22 @@
 .de-option-row small { display: block; margin-top: .25rem; }
 
 .de-task-info progress { width: min(100%, 22rem); height: .45rem; margin-top: .35rem; accent-color: var(--color-primary); }
+.de-collection-meter { position: relative; }
+.de-progress-card .de-collection-meter { margin: 1rem 0 .5rem; }
+.de-task-info .de-collection-meter { width: min(100%, 22rem); margin-top: .35rem; }
+.de-collection-meter progress { display: block; width: 100%; margin: 0; }
+.de-collection-meter.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 35%, rgb(13 110 107 / .32) 50%, transparent 65%) -100% 50% / 200% .35rem no-repeat;
+  animation: de-progress-sweep 2s linear infinite;
+}
+@keyframes de-progress-sweep { to { background-position: 200% 50%; } }
+@media (prefers-reduced-motion: reduce) { .de-collection-meter.is-active::after { animation: none; } }
+.de-search-progress { display: block; color: var(--color-muted); margin: .2rem .2rem 0; }
 .de-business-workspace .de-status { padding: .3rem .65rem; font-size: .85rem; color: var(--color-heading); background: var(--color-cream-100); }
 .de-business-workspace .de-status[data-state="processing"] { background: var(--color-info-soft); }
 .de-business-workspace .de-status:is([data-state="complete"], [data-state="enriched"], [data-state="collected"]) { background: var(--color-success-soft); }

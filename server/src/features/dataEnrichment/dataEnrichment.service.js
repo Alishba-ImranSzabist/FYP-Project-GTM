@@ -1,16 +1,22 @@
 import { apolloPreviewKey, businessDomain, lookupApolloContacts, pollApolloMobile, startApolloMobile } from "./apollo.js";
 import { getFullEnrichResult, startFullEnrich } from "./fullEnrich.js";
 import { findOpenLeadsEmail } from "./openLeads.js";
- import { env } from "../../config/env.js";
+import { env } from "../../config/env.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { Campaign } from "../campaigns/campaign.model.js";
 import { assertCollectionRecommendation } from "../aiRecommendations/services/recommendation.service.js";
 import { DataCollectionJob, Lead, ScraperSettings } from "./dataEnrichment.models.js";
-import { apifySources, buildActorInputs, buildFallbackInput, normalizeMapBusinesses, normalizeSourceBusinesses, splitLocations, startWithFallback } from "./apifySources.js";
-import { completedQueueRequestCount, hasPendingQueueRequests, nextQueuedRequest } from "./serialQueue.js";
+import { apifySources, businessActorIds, buildActorInputs, buildFallbackInput, deepmineInstagram, normalizeMapBusinesses, normalizeSourceBusinesses, splitLocations, startWithFallback } from "./apifySources.js";
+import { activeQueueStates, capacityRetryAt, completedQueueRequestCount, hasPendingQueueRequests, readyQueueRequests, sourceSearchProgress } from "./serialQueue.js";
 
 const FAILURE_STATES = new Set(["FAILED", "ABORTED", "TIMED-OUT"]);
+const ACTOR_ACTIVE_STATES = new Set(["READY", "RUNNING", "TIMING-OUT", "ABORTING"]);
+const APIFY_STATUS_ISSUES = [
+  "Apify could not confirm this run's status because of an account or access error. This source is waiting.",
+  "Apify could not confirm this run's status. This source is waiting.",
+];
 const CAPACITY_ERRORS = new Set(["concurrent-runs-limit-exceeded", "actor-memory-limit-exceeded"]);
+const capacityIssue = /concurrent run limit|could not allocate enough memory/i;
 const activeStatus = { $in: ["starting", "running"] };
 
 const cooldownMinutes = 2;
@@ -20,18 +26,16 @@ const actorTimeoutSeconds = () => {
   const configured = Number(process.env.APIFY_ACTOR_TIMEOUT_SECONDS);
   return Number.isSafeInteger(configured) && configured > 0 ? configured : 900;
 };
+const searchTimeoutSeconds = (source) => source === "instagram" ? Math.min(300, actorTimeoutSeconds()) : actorTimeoutSeconds();
 const unconfirmedStartWaitMs = () => (actorTimeoutSeconds() + 300) * 1000;
 
-function actorIds(source) {
-  const backups = apifySources[source].fallbackActorIds ?? (process.env[`APIFY_${source.toUpperCase()}_FALLBACK_ACTORS`] ?? "")
-    .split(",").map((id) => id.trim()).filter((id) => /^[\w~-]+$/.test(id));
-  return [...new Set([apifySources[source].actorId, ...backups])].slice(0, 4);
-}
-
-function retryActor(source, attempt) {
-  const actors = actorIds(source);
+function retryActor(actors, attempt) {
   return actors.length === 1 && attempt === 1 ? actors[0] : actors[attempt];
 }
+
+const legacyActorIds = (source) => businessActorIds(source, { preferDeepmine: false });
+const searchActors = (request) => request.actorPlan ?? legacyActorIds(request.source);
+const prioritizedFallback = (source) => ["instagram", "linkedin"].includes(source);
 
 export function buildSearchBatches(keywords, total) {
   const base = Math.floor(total / keywords.length);
@@ -43,7 +47,7 @@ export function buildSearchBatches(keywords, total) {
   ];
 }
 
-export function planSourceRuns(sources, keywords, maxRecords) {
+export function planSourceRuns(sources, keywords, maxRecords, { rotateTerms = false } = {}) {
   const base = Math.floor(maxRecords / sources.length);
   const remainder = maxRecords % sources.length;
   let offset = 0;
@@ -51,12 +55,12 @@ export function planSourceRuns(sources, keywords, maxRecords) {
     const limit = base + Number(index < remainder);
     const terms = Array.from({ length: Math.min(limit, keywords.length) },
       (_, termIndex) => keywords[(offset + termIndex) % keywords.length]);
-    offset += terms.length;
+    if (rotateTerms) offset += terms.length;
     return { source, limit, terms };
   });
 }
 
-export async function apify(path, body, request = fetch) {
+export async function apify(path, body, request = fetch, { retryCapacity = true } = {}) {
   if (!env.apify.token) throw new ApiError(503, "Business discovery is unavailable until Apify is configured.");
   for (let attempt = 0; attempt < 3; attempt += 1) {
     let response;
@@ -78,12 +82,12 @@ export async function apify(path, body, request = fetch) {
     const rawType = providerError?.error?.type;
     const errorType = typeof rawType === "string" && /^[a-z0-9-]{1,80}$/.test(rawType) ? rawType : undefined;
     const capacity = body && CAPACITY_ERRORS.has(errorType);
-    const transient = capacity || status === 429 || (!body && (!response || response.ok || status >= 500));
+    const transient = (capacity && retryCapacity) || status === 429 || (!body && (!response || response.ok || status >= 500));
     const retryAfter = response?.headers.get("retry-after");
     const cooldown = retryAfter ? (Number.isFinite(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now()) : 0;
     if (!transient || attempt === 2 || cooldown > 2000) {
       const message = errorType === "concurrent-runs-limit-exceeded"
-        ? "Apify's concurrent run limit is reached. Wait for active Apify runs to finish, then start a new collection."
+        ? "Apify rejected the start because its concurrent run limit was reached."
         : errorType === "actor-memory-limit-exceeded"
           ? "Apify could not allocate enough memory for this run. Try again later."
           : body && status >= 500
@@ -125,17 +129,75 @@ function getSourceRuns(job) {
   }];
 }
 
+function planSearchInputs({ source, limit, terms }, location, options) {
+  return splitLocations(location).flatMap((target) =>
+    buildActorInputs(source, buildSearchBatches(terms.slice(0, limit), limit), target, options));
+}
+
+export function capacityRequests(job, source) {
+  if (job.queuedRequests?.some((request) => request.source === source)) {
+    const completed = new Set(job.queuedRequests.filter((request) => request.state === "completed")
+      .map((request) => request.requestKey ?? request.key));
+    const latest = new Map(job.queuedRequests.filter((request) => request.source === source)
+      .map((request) => [request.requestKey ?? request.key, request]));
+    return [...latest].filter(([key, request]) => !completed.has(key) && request.state === "failed" && request.capacityBlocked)
+      .map(([requestKey, { input, retryOf, attempt, actorPlan }]) => ({ requestKey, input, retryOf, attempt, actorPlan }));
+  }
+  const entries = getSourceRuns(job);
+  const entry = entries.find((item) => item.source === source);
+  if (!entry?.issues?.some((issue) => capacityIssue.test(issue))) return [];
+  if (entry.issues.some((issue) => /start was not confirmed|start could not be recorded|did not return a run ID/i.test(issue))) return [];
+  const plan = planSourceRuns(entries.map((item) => item.source), job.keywords?.length ? job.keywords : [job.keyword], job.maxRecords, { rotateTerms: true })
+    .find((item) => item.source === source);
+  const inputs = planSearchInputs({ ...plan, limit: entry.limit }, job.location);
+  if (inputs.length !== entry.expectedRuns || (entry.runIds?.length ?? 0) !== (entry.requests?.length ?? 0) ||
+    entry.requests?.some((request) => request.retried)) return [];
+  const started = [...(entry.requests ?? [])].map(({ input }) => JSON.stringify(input));
+  const blocked = inputs.flatMap((input, index) => {
+    const match = started.indexOf(JSON.stringify(input));
+    if (match === -1) return [{ input, requestKey: `${source}:${index}` }];
+    started.splice(match, 1);
+    return [];
+  });
+  return started.length ? [] : blocked;
+}
+
 function jobView(job, sourceRuns = getSourceRuns(job)) {
   const keywords = job.keywords?.length ? job.keywords : [job.keyword].filter(Boolean);
+  const queue = job.queuedRequests ?? [];
+  const collecting = ["starting", "running"].includes(job.status);
+  const sourceProgress = sourceRuns.map((entry) => {
+    const { source, limit, status, timedOutIds, retryAfter, stats, issues } = entry;
+    const requests = queue.filter((request) => request.source === source);
+    const active = requests.find(({ state }) => state === "running" || state === "processing");
+    const fallback = requests.find((request) => request.state === "queued" && request.retryOf);
+    const queueStatus = active ? "running"
+        : requests.some(({ state }) => state === "starting") ? "starting"
+        : requests.some(({ state }) => state === "queued") ? "queued" : queuedSourceOutcome(queue, entry);
+    const searchProgress = requests.length ? sourceSearchProgress(requests, entry.expectedRuns, entry.completedBeforeQueue) : undefined;
+    return {
+      source, limit, status: collecting && requests.length ? queueStatus : status, stats, searchProgress,
+      issues: (issues ?? []).filter((issue) => active || !APIFY_STATUS_ISSUES.includes(issue)),
+      activeSearch: active && {
+        waitingForStatus: Boolean(active.statusCheckFailed), processing: active.state === "processing",
+        elapsedSeconds: Math.max(0, Math.floor((Date.now() - new Date(active.startedAt ?? job.createdAt).getTime()) / 1000)),
+        actor: active.actorId === deepmineInstagram ? "Deepmine" : active.actorId === apifySources.instagram.actorId ? "Apify Instagram" :
+          active.actorId === apifySources.linkedin.actorId ? "HarvestAPI" : active.actorId === apifySources.linkedin.fallbackActorIds[0] ? "Deepmine" : undefined,
+        fallback: Boolean(active.retryOf || active.attempt > 0),
+      },
+      waitingForCapacity: requests.some((request) => request.state === "queued" && request.retryAt && request.capacityAttempts),
+      waitingForFallback: Boolean(fallback && !active),
+      canRetry: Boolean(job.reviewRequired && ["completed", "failed"].includes(job.status) &&
+        ((timedOutIds?.length && !retryAfter) || capacityRequests(job, source).length)),
+    };
+  });
   return {
     id: String(job._id), campaignId: String(job.campaignId), status: job.status,
+    cancelling: Boolean(job.cancellingAt),
     source: sourceRuns[0].source,
     sources: sourceRuns.map(({ source }) => source),
     reviewRequired: Boolean(job.reviewRequired),
-    sourceProgress: sourceRuns.map(({ source, limit, status, timedOutIds, retryAfter, stats, issues }) => ({
-      source, limit, status, stats, issues,
-      canRetry: Boolean(job.reviewRequired && ["completed", "failed"].includes(job.status) && timedOutIds?.length && !retryAfter),
-    })),
+    sourceProgress,
     audienceDescription: job.audienceDescription, keywords, keyword: job.keyword ?? keywords[0], location: job.location, maxRecords: job.maxRecords,
     recordsCount: job.recordsCount,
     recoveryAt: ["completed", "failed"].includes(job.status)
@@ -147,105 +209,105 @@ function jobView(job, sourceRuns = getSourceRuns(job)) {
   };
 }
 
-async function startNextQueuedRequest(id) {
+async function startQueuedRequest(id, request) {
+  const now = new Date();
+  const claimed = await DataCollectionJob.findOneAndUpdate({
+    _id: id,
+    status: "running", activeRequest: null, cancellingAt: null,
+    $and: [
+      { queuedRequests: { $elemMatch: { key: request.key, state: "queued", retryAt: request.retryAt ?? null } } },
+      { queuedRequests: { $not: { $elemMatch: { source: request.source, state: { $in: activeQueueStates } } } } },
+    ],
+  }, { $set: {
+    "queuedRequests.$[request].state": "starting",
+    "queuedRequests.$[request].startedAt": now,
+  } }, { arrayFilters: [{ "request.key": request.key }], returnDocument: "after" });
+  if (!claimed) return;
+
+  const actors = searchActors(request);
+  const firstActor = request.retryOf ? retryActor(actors, (request.attempt ?? 0) + 1) : actors[0];
+  const firstIndex = actors.indexOf(firstActor);
+  const candidates = firstIndex >= 0 ? actors.slice(firstIndex) : [];
   let lastError;
-  while (true) {
-    const snapshot = await DataCollectionJob.findById(id);
-    if (!snapshot || !["starting", "running"].includes(snapshot.status) || snapshot.activeRequest) {
-      return { started: false, error: lastError };
+  let started;
+  if (!candidates.length) {
+    lastError = new ApiError(502, "No configured fallback actor remains for this timed-out search.");
+  } else {
+    try {
+      const testPrimaryTimeout = env.nodeEnv === "development" &&
+        process.env.APIFY_TEST_MAPS_FAILOVER_ONCE === "1" &&
+        request.source === "maps" && !mapsFailoverTestUsed && actors.length > 1;
+      if (testPrimaryTimeout) mapsFailoverTestUsed = true;
+      const timeout = testPrimaryTimeout ? 1 : searchTimeoutSeconds(request.source);
+      started = await startWithFallback(candidates, request.input, async (candidateId, candidateInput) =>
+        (await apify(`acts/${candidateId}/runs?timeout=${timeout}&waitForFinish=0`, candidateInput)).data,
+      (error) => prioritizedFallback(request.source) && [400, 403, 404, 422].includes(error?.providerStatus),
+      { retryOnConcurrency: false });
+      if (!started.data?.id) throw new ApiError(502, "Apify start was not confirmed: no run ID was returned. Check Apify Console before retrying.");
+    } catch (error) {
+      lastError = error instanceof Error ? error : new ApiError(502, "Actor start failed.");
     }
-    const request = nextQueuedRequest(snapshot);
-    if (!request) return { started: false, error: lastError };
-    const claimed = await DataCollectionJob.findOneAndUpdate({
+  }
+
+  if (lastError?.statusCode === 502 && /start was not confirmed/i.test(lastError.message)) {
+    console.warn("[Data collection] Actor start is unconfirmed; waiting on this source", {
+      jobId: id, source: request.source, error: lastError.message,
+    });
+    return;
+  }
+
+  if (started?.data?.id) {
+    const attempt = firstIndex + started.actorIndex;
+    const updated = await DataCollectionJob.findOneAndUpdate({
       _id: id,
       status: { $in: ["starting", "running"] },
-      $or: [{ activeRequest: { $exists: false } }, { activeRequest: null }],
-      queuedRequests: { $elemMatch: { key: request.key, state: "queued" } },
-    }, { $set: {
-      activeRequest: request.key,
-      "queuedRequests.$.state": "starting",
-      "queuedRequests.$.startedAt": new Date(),
-    } }, { new: true });
-    if (!claimed) continue;
-
-    const actors = actorIds(request.source);
-    const firstActor = request.retryOf ? retryActor(request.source, (request.attempt ?? 0) + 1) : actors[0];
-    const firstIndex = actors.indexOf(firstActor);
-    const candidates = firstIndex >= 0 ? actors.slice(firstIndex) : [];
-    let started;
-    if (!candidates.length) {
-      lastError = new ApiError(502, "No configured fallback actor remains for this timed-out search.");
-    } else {
-      try {
-        const testPrimaryTimeout = env.nodeEnv === "development" &&
-          process.env.APIFY_TEST_MAPS_FAILOVER_ONCE === "1" &&
-          request.source === "maps" && !mapsFailoverTestUsed && actors.length > 1;
-        if (testPrimaryTimeout) mapsFailoverTestUsed = true;
-        const timeout = testPrimaryTimeout ? 1 : actorTimeoutSeconds();
-        started = await startWithFallback(candidates, request.input, async (candidateId, candidateInput) =>
-          (await apify(`acts/${candidateId}/runs?timeout=${timeout}`, candidateInput)).data);
-        if (!started.data?.id) throw new ApiError(502, "Apify start was not confirmed: no run ID was returned. Check Apify Console before retrying.");
-      } catch (error) {
-        lastError = error instanceof Error ? error : new ApiError(502, "Actor start failed.");
-      }
-    }
-
-    if (lastError?.statusCode === 502 && /start was not confirmed/i.test(lastError.message)) {
-      console.warn("[Data collection] Actor start is unconfirmed; pausing the queue", {
-        jobId: id, source: request.source, error: lastError.message,
-      });
-      return { started: false, error: lastError, uncertain: true };
-    }
-
-    if (started?.data?.id) {
-      const attempt = firstIndex + started.actorIndex;
-      const updated = await DataCollectionJob.findOneAndUpdate({
-        _id: id,
-        status: { $in: ["starting", "running"] },
-        activeRequest: request.key,
-        queuedRequests: { $elemMatch: { key: request.key, state: "starting" } },
-        "sourceRuns.source": request.source,
-      }, {
-        $set: {
-          "queuedRequests.$.state": "running",
-          "queuedRequests.$.id": started.data.id,
-          "queuedRequests.$.attempt": attempt,
-          "sourceRuns.$[source].status": "running",
-        },
-        $addToSet: { "sourceRuns.$[source].runIds": started.data.id },
-        $push: { "sourceRuns.$[source].requests": {
-          id: started.data.id, input: request.input, attempt,
-          requestKey: request.requestKey ?? request.key,
-          ...(request.retryOf && { retried: true }),
-        } },
-        ...(request.retryOf && { $pull: { "sourceRuns.$[source].timedOutIds": request.retryOf } }),
-      }, { arrayFilters: [{ "source.source": request.source }], new: true });
-      if (!updated) {
-        console.warn("[Data collection] Actor started but its queue state could not be saved", {
-          jobId: id, source: request.source, actorId: started.actorId,
-        });
-        return {
-          started: false,
-          error: new ApiError(502, "Apify start was not recorded. Check Apify Console before retrying."),
-          uncertain: true,
-        };
-      }
-      return { started: true };
-    }
-
-    const failureMessage = lastError?.message || "Actor start failed.";
-    await DataCollectionJob.updateOne({
-      _id: id,
-      activeRequest: request.key,
       queuedRequests: { $elemMatch: { key: request.key, state: "starting" } },
+      "sourceRuns.source": request.source,
     }, {
-      $set: { "queuedRequests.$.state": "failed", "queuedRequests.$.error": failureMessage, activeRequest: null },
-      $addToSet: { "sourceRuns.$[source].issues": failureMessage },
-    }, { arrayFilters: [{ "source.source": request.source }] });
-    console.warn("[Data collection] Queued actor request failed", {
-      jobId: id, source: request.source, actorId: lastError?.actorId, error: failureMessage,
-    });
+      $set: {
+        "queuedRequests.$[request].state": "running",
+        "queuedRequests.$[request].id": started.data.id,
+        "queuedRequests.$[request].attempt": attempt,
+        "queuedRequests.$[request].timeoutSeconds": started.data.options?.timeoutSecs ?? searchTimeoutSeconds(request.source),
+        "queuedRequests.$[request].actorId": started.actorId,
+        "queuedRequests.$[request].actorPlan": actors,
+        "sourceRuns.$[source].status": "running",
+      },
+      $addToSet: { "sourceRuns.$[source].runIds": started.data.id },
+      $push: { "sourceRuns.$[source].requests": {
+        id: started.data.id, input: request.input, attempt, actorId: started.actorId, actorPlan: actors,
+        requestKey: request.requestKey ?? request.key,
+        ...(request.retryOf && { retried: true }),
+      } },
+      ...(request.retryOf && { $pull: { "sourceRuns.$[source].timedOutIds": request.retryOf } }),
+    }, { arrayFilters: [{ "source.source": request.source }, { "request.key": request.key }], returnDocument: "after" });
+    if (!updated) {
+      console.warn("[Data collection] Actor started but its queue state could not be saved", {
+        jobId: id, source: request.source, actorId: started.actorId,
+      });
+    }
+    return;
   }
+
+  const failureMessage = lastError?.message || "Actor start failed.";
+  const blockedByCapacity = CAPACITY_ERRORS.has(lastError?.providerErrorType);
+  const retryAt = blockedByCapacity && capacityRetryAt(request.capacityAttempts);
+  await DataCollectionJob.updateOne({
+    _id: id,
+    queuedRequests: { $elemMatch: { key: request.key, state: "starting" } },
+  }, {
+    $set: retryAt ? {
+      "queuedRequests.$[request].state": "queued", "queuedRequests.$[request].retryAt": retryAt,
+      "queuedRequests.$[request].capacityAttempts": (request.capacityAttempts ?? 0) + 1,
+      "sourceRuns.$[source].status": "queued",
+    } : { "queuedRequests.$[request].state": "failed", "queuedRequests.$[request].error": failureMessage,
+      "queuedRequests.$[request].capacityBlocked": blockedByCapacity },
+    ...(!retryAt && { $addToSet: { "sourceRuns.$[source].issues": failureMessage } }),
+  }, { arrayFilters: [{ "source.source": request.source }, { "request.key": request.key }] });
+  if (retryAt) return;
+  console.warn("[Data collection] Queued actor request failed", {
+    jobId: id, source: request.source, actorId: lastError?.actorId, error: failureMessage,
+  });
 }
 
 export async function startRun(userId, input) {
@@ -260,89 +322,33 @@ export async function startRun(userId, input) {
   }
   const plans = planSourceRuns(ordered, input.keywords, input.maxRecords).map(({ source, limit, terms }) => {
     limit = Math.min(limit, settings[source]?.maxRecords ?? 1000);
-    return {
-    source, limit, inputs: splitLocations(input.location).flatMap((location) =>
-      buildActorInputs(source, buildSearchBatches(terms.slice(0, limit), limit), location)),
-    };
+    return { source, limit, inputs: planSearchInputs({ source, limit, terms }, input.location, { candidateSearch: true }) };
   });
   await DataCollectionJob.init();
   let job;
   try {
     job = await DataCollectionJob.create({
-      ...criteria, userId, status: "starting", reviewRequired: true,
+      ...criteria, userId, status: "running", reviewRequired: true,
+      attemptStartedAt: new Date(),
       expiresAt: new Date(Date.now() + 24 * 60 * 60000),
       sourceRuns: plans.map(({ source, limit, inputs }) => ({
-        source, limit, expectedRuns: inputs.length, status: "starting",
+        source, limit, expectedRuns: inputs.length, status: "queued",
       })),
+      queuedRequests: plans.flatMap(({ source, inputs }) => inputs.map((actorInput, index) => ({
+        key: `${source}:${index}`, source, input: actorInput, state: "queued", actorPlan: businessActorIds(source),
+      }))),
     });
   } catch (error) {
     if (error.code === 11000) throw ApiError.conflict("A collection is already running. Open the current run before starting another.");
     throw error;
   }
 
-  const startIssues = new Map();
-  try {
-    const requests = plans.flatMap(({ source, inputs }) => inputs.map((actorInput) => ({ source, actorInput })));
-    const start = async ({ source, actorInput }) => {
-      const testPrimaryTimeout = env.nodeEnv === "development" &&
-        process.env.APIFY_TEST_MAPS_FAILOVER_ONCE === "1" &&
-        source === "maps" && !mapsFailoverTestUsed && actorIds(source).length > 1;
-      if (testPrimaryTimeout) mapsFailoverTestUsed = true;
-      const timeout = testPrimaryTimeout ? 1 : actorTimeoutSeconds();
-      const { actorId, actorIndex, data } = await startWithFallback(
-        actorIds(source),
-        actorInput,
-        async (candidateId, candidateInput) =>
-          (await apify(`acts/${candidateId}/runs?timeout=${timeout}`, candidateInput)).data,
-      );
-      if (!data?.id) throw new ApiError(502, "Apify did not return a run ID. Check Apify Console before retrying.");
-      const updated = await DataCollectionJob.findOneAndUpdate(
-        { _id: job._id, status: "starting", "sourceRuns.source": source },
-        { $addToSet: { "sourceRuns.$.runIds": data.id }, $push: { "sourceRuns.$.requests": { id: data.id, input: actorInput, attempt: actorIndex } } },
-        { new: true },
-      );
-      if (!updated) throw ApiError.conflict("Collection changed while starting. Open the existing run to check its status.");
-    };
-    const attempts = [];
-    for (let offset = 0; offset < requests.length; offset += 3) {
-      attempts.push(...await Promise.allSettled(requests.slice(offset, offset + 3).map(start)));
-    }
-    job = await DataCollectionJob.findById(job._id);
-    attempts.forEach(({ status, reason }, index) => {
-      if (status !== "rejected") return;
-      const { source } = requests[index];
-      console.warn("[Data collection] Actor start failed", {
-        jobId: String(job._id),
-        source,
-        actorId: reason?.actorId ?? apifySources[source].actorId,
-        error: reason instanceof ApiError ? reason.message : reason?.code ?? reason?.name,
-      });
-      const issues = startIssues.get(source) ?? new Set();
-      issues.add(reason instanceof ApiError ? reason.message : "Actor start could not be recorded.");
-      startIssues.set(source, issues);
-    });
-    if (attempts.every(({ status }) => status === "rejected")) throw attempts[0].reason;
-  } catch (error) {
-    await finishJob(job, {
-      status: "failed", errorMessage: error.message || "Could not start the collection.",
-      "sourceRuns.$[].status": "failed",
-    });
-    console.warn("[Data collection] Could not start collection", { jobId: String(job._id), message: error.message });
-    throw new ApiError(502, "Collection could not start. Please try again later.");
-  }
-  const sourceRuns = job.sourceRuns.map((entry) => ({
-    ...entry.toObject(), status: entry.runIds.length ? "running" : "failed",
-    issues: [...(startIssues.get(entry.source) ?? [])],
-  }));
-  const running = await DataCollectionJob.findOneAndUpdate(
-    { _id: job._id, status: "starting" }, { status: "running", attemptStartedAt: new Date(), sourceRuns }, { new: true },
-  );
-  return jobView(running ?? await DataCollectionJob.findById(job._id));
+  return jobView(job);
 }
 
 async function finishJob(job, update) {
   return (await DataCollectionJob.findOneAndUpdate(
-    { _id: job._id, status: activeStatus, attemptStartedAt: job.attemptStartedAt ?? null },
+    { _id: job._id, status: activeStatus, cancellingAt: null, attemptStartedAt: job.attemptStartedAt ?? null },
     { ...update, completedAt: new Date() },
     { new: true },
   )) ?? DataCollectionJob.findById(job._id);
@@ -350,9 +356,11 @@ async function finishJob(job, update) {
 
 async function finishQueuedJob(job) {
   const queue = job.queuedRequests ?? [];
-  if (job.activeRequest || hasPendingQueueRequests(queue)) return job;
+  if (job.activeRequest || job.cancellingAt || hasPendingQueueRequests(queue)) return job;
   const sourceRuns = job.sourceRuns.map((entry) => {
-    return { ...entry.toObject(), status: sourceOutcome(completedQueueRequestCount(queue, entry.source), entry.expectedRuns) };
+    const source = entry.toObject();
+    return queue.some((request) => request.source === entry.source)
+      ? { ...source, status: queuedSourceOutcome(queue, entry) } : source;
   });
   const recordsCount = job.reviewRequired
     ? sourceRuns.reduce((sum, entry) => sum + (entry.preview?.length ?? 0), 0)
@@ -367,129 +375,119 @@ async function finishQueuedJob(job) {
   });
 }
 
+export async function restoreSerialQueue(job) {
+  if (!job.activeRequest && job.status !== "starting") return job;
+  const queue = job.queuedRequests.map((request) => {
+    if (!activeQueueStates.includes(request.state)) return request;
+    const source = job.sourceRuns.find((entry) => entry.source === request.source);
+    const recorded = [...(source?.requests ?? [])].reverse().find((item) =>
+      item.requestKey === (request.requestKey ?? request.key) &&
+      (request.retryOf ? item.retried && item.id !== request.retryOf : !item.retried));
+    return recorded ? { ...request, state: "running", id: recorded.id, attempt: recorded.attempt } : request;
+  });
+  return (await DataCollectionJob.findOneAndUpdate({
+    _id: job._id, status: activeStatus, activeRequest: job.activeRequest ?? null, updatedAt: job.updatedAt,
+  }, { $set: { activeRequest: null, status: "running", queuedRequests: queue } },
+  { returnDocument: "after" })) ?? DataCollectionJob.findById(job._id);
+}
+
 async function refreshQueuedJob(job) {
-  let queue = job.queuedRequests ?? [];
-  if (job.status === "starting" && job.activeRequest) {
-    const active = queue.find(({ key }) => key === job.activeRequest);
-    if (active?.state === "starting") {
-      if (Date.now() - new Date(active.startedAt ?? job.createdAt).getTime() <= unconfirmedStartWaitMs()) return job;
-      const sourceRuns = job.sourceRuns.map((entry) => {
-        const current = entry.toObject();
-        if (current.source === active.source) {
-          current.status = "failed";
-          current.issues = [...new Set([...(current.issues ?? []), "Apify start was not confirmed. Check Apify Console before retrying."])];
-        } else if (["queued", "running"].includes(current.status)) current.status = "cancelled";
-        return current;
-      });
-      const failed = await finishJob(job, {
-        status: "failed",
-        errorMessage: "The start was not confirmed. Check Apify Console before retrying.",
-        sourceRuns,
-        activeRequest: null,
-        queuedRequests: queue.map((request) => request.key === active.key
-          ? { ...request, state: "failed" }
-          : ["queued", "starting"].includes(request.state) ? { ...request, state: "cancelled" } : request),
-      });
-      return failed;
-    }
-  }
+  job = await restoreSerialQueue(job);
+  if (job.status !== "running" || job.cancellingAt) return job;
 
-  if (job.status === "starting") {
-    if (job.activeRequest) {
-      const resumed = await DataCollectionJob.findOneAndUpdate(
-        { _id: job._id, status: "starting", activeRequest: job.activeRequest },
-        { $set: { status: "running" } }, { new: true },
-      );
-      if (resumed) job = resumed;
-    } else if (queue.some(({ state }) => state === "queued")) {
-      const resumed = await DataCollectionJob.findOneAndUpdate(
-        { _id: job._id, status: "starting", $or: [{ activeRequest: { $exists: false } }, { activeRequest: null }] },
-        { $set: { status: "running", attemptStartedAt: new Date() } }, { new: true },
-      );
-      if (resumed) job = resumed;
+  const active = job.queuedRequests.filter(({ state }) => activeQueueStates.includes(state));
+  // Some pre-upgrade queues already started multiple searches for the same source.
+  // Read those in order so their previews and counts cannot overwrite one another.
+  const bySource = new Map();
+  for (const request of active) {
+    const pending = bySource.get(request.source) ?? [];
+    pending.push(request);
+    bySource.set(request.source, pending);
+  }
+  const work = [...bySource.values()].map(async (requests) => {
+    let current = job;
+    for (const request of requests) {
+      await refreshQueuedRequest(current, request);
+      if (requests.length > 1) current = await DataCollectionJob.findById(job._id);
     }
-  }
-  if (!["starting", "running"].includes(job.status)) return job;
+  });
+  work.push(...readyQueueRequests(job).map((request) => startQueuedRequest(job._id, request)));
+  const results = await Promise.allSettled(work);
+  const error = results.find(({ status }) => status === "rejected");
+  if (error) throw error.reason;
+  job = await DataCollectionJob.findById(job._id);
+  return finishQueuedJob(job);
+}
 
-  queue = job.queuedRequests ?? [];
-  if (!job.activeRequest) {
-    if (queue.some(({ state }) => state === "queued")) {
-      await startNextQueuedRequest(job._id);
-      job = await DataCollectionJob.findById(job._id);
-      queue = job.queuedRequests ?? [];
-    }
-    if (!job.activeRequest) return finishQueuedJob(job);
-  }
-
-  const request = queue.find(({ key }) => key === job.activeRequest);
-  if (!request) {
-    console.error("[Data collection] Active queue request is missing", { jobId: String(job._id) });
-    return job;
-  }
-  if (request.state === "starting") {
-    if (Date.now() - new Date(request.startedAt ?? job.createdAt).getTime() <= unconfirmedStartWaitMs()) return job;
-    const sourceRuns = job.sourceRuns.map((entry) => {
-      const current = entry.toObject();
-      if (current.source === request.source) {
-        current.status = "failed";
-        current.issues = [...new Set([...(current.issues ?? []), "Apify start was not confirmed. Check Apify Console before retrying."])];
-      } else if (["queued", "running"].includes(current.status)) current.status = "cancelled";
-      return current;
-    });
-    return finishJob(job, {
-      status: "failed",
-      errorMessage: "The start was not confirmed. Check Apify Console before retrying.",
-      sourceRuns,
-      activeRequest: null,
-      queuedRequests: queue.map((item) => item.key === request.key
-        ? { ...item, state: "failed" }
-        : ["queued", "starting"].includes(item.state) ? { ...item, state: "cancelled" } : item),
-    });
-  }
-  if (request.state === "processing") {
-    if (Date.now() - new Date(request.processingAt ?? request.startedAt ?? job.createdAt).getTime() < 2 * 60000) return job;
-    const staleBefore = new Date(Date.now() - 2 * 60000);
+async function refreshQueuedRequest(job, active) {
+  const scope = { _id: job._id, status: "running", cancellingAt: null };
+  const requestFilter = [{ "request.key": active.key }];
+  if (active.state === "starting") {
+    if (Date.now() - new Date(active.startedAt ?? job.createdAt).getTime() <= unconfirmedStartWaitMs()) return;
     await DataCollectionJob.updateOne({
-      _id: job._id, activeRequest: request.key,
-      queuedRequests: { $elemMatch: { key: request.key, state: "processing", processingAt: { $lt: staleBefore } } },
-    }, { $set: { "queuedRequests.$.state": "running" } });
-    job = await DataCollectionJob.findById(job._id);
+      ...scope,
+      queuedRequests: { $elemMatch: { key: active.key, state: "starting" } },
+    }, {
+      $set: { "queuedRequests.$[request].state": "failed" },
+      $addToSet: { "sourceRuns.$[source].issues": "Apify start was not confirmed. Check Apify Console before retrying." },
+    }, { arrayFilters: [...requestFilter, { "source.source": active.source }] });
+    return;
   }
 
-  const active = (job.queuedRequests ?? []).find(({ key }) => key === job.activeRequest);
-  if (!active?.id || active.state !== "running") return job;
+  if (active.state === "processing") {
+    const staleBefore = new Date(Date.now() - 2 * 60_000);
+    await DataCollectionJob.updateOne({
+      ...scope,
+      queuedRequests: { $elemMatch: { key: active.key, state: "processing", processingAt: { $lt: staleBefore } } },
+    }, { $set: { "queuedRequests.$[request].state": "running" } }, { arrayFilters: requestFilter });
+    return;
+  }
+
+  if (!active.id) return;
   const sourceRun = job.sourceRuns.find(({ source }) => source === active.source);
   const timedOut = Date.now() - new Date(active.startedAt ?? job.attemptStartedAt ?? job.createdAt).getTime()
-    > (actorTimeoutSeconds() + 300) * 1000;
+    > ((active.timeoutSeconds ?? actorTimeoutSeconds()) + 300) * 1000;
   const runResults = await Promise.allSettled([apify(`actor-runs/${idPath(active.id)}`)]);
   const runResult = runResults[0];
-  if (runResult.status === "rejected") {
-    const message = runResult.reason?.providerStatus === 402
-      ? "Apify could not confirm this run's status because of an account or access error. The queue is paused to avoid overlapping runs."
-      : "Apify could not confirm this run's status. The queue is paused to avoid overlapping runs.";
+  if (runResult.status === "rejected" || !runResult.value.data?.status) {
+    const message = APIFY_STATUS_ISSUES[runResult.reason?.providerStatus === 402 ? 0 : 1];
+    if (active.statusCheckFailed) return;
     await DataCollectionJob.updateOne({
-      _id: job._id, activeRequest: active.key,
-    }, { $addToSet: { "sourceRuns.$[source].issues": message } }, {
-      arrayFilters: [{ "source.source": active.source }],
+      ...scope, queuedRequests: { $elemMatch: { key: active.key, state: "running" } },
+    }, { $set: { "queuedRequests.$[request].statusCheckFailed": true },
+      $addToSet: { "sourceRuns.$[source].issues": message } }, {
+      arrayFilters: [...requestFilter, { "source.source": active.source }],
     });
-    return DataCollectionJob.findById(job._id);
+    return;
   }
-  const run = runResult.status === "fulfilled" ? runResult.value.data : undefined;
-  const actorActive = ["READY", "RUNNING", "TIMING-OUT", "ABORTING"].includes(run?.status);
-  if (actorActive || !run) return job;
+  const run = runResult.value.data;
+  if (ACTOR_ACTIVE_STATES.has(run.status)) {
+    if (active.statusCheckFailed) await DataCollectionJob.updateOne({
+      ...scope, queuedRequests: { $elemMatch: { key: active.key, state: "running" } },
+    }, { $unset: { "queuedRequests.$[request].statusCheckFailed": "" },
+      $pull: { "sourceRuns.$[source].issues": { $in: APIFY_STATUS_ISSUES } },
+    }, { arrayFilters: [...requestFilter, { "source.source": active.source }] });
+    return;
+  }
 
+  const processingAt = new Date();
   const claimed = await DataCollectionJob.updateOne({
-    _id: job._id, status: "running", activeRequest: active.key,
+    ...scope,
     queuedRequests: { $elemMatch: { key: active.key, state: "running" } },
-  }, { $set: { "queuedRequests.$.state": "processing", "queuedRequests.$.processingAt": new Date() } });
-  if (!claimed.matchedCount) return DataCollectionJob.findById(job._id);
+  }, { $set: { "queuedRequests.$[request].state": "processing", "queuedRequests.$[request].processingAt": processingAt },
+    $unset: { "queuedRequests.$[request].statusCheckFailed": "" } },
+  { arrayFilters: requestFilter });
+  if (!claimed.matchedCount) return;
 
-  const issues = new Set(sourceRun.issues ?? []);
+  const issues = new Set((sourceRun.issues ?? []).filter((issue) => !APIFY_STATUS_ISSUES.includes(issue)));
   let datasetItems = [];
   let successful = false;
   if (run?.status === "SUCCEEDED" && run.defaultDatasetId) {
-    const datasetLimit = active.source === "web" ? Math.min(1000, Math.max(20, sourceRun.limit))
-      : active.source === "instagram" ? Math.max(3, sourceRun.limit) : sourceRun.limit;
+    const requestedItems = active.source === "maps"
+      ? (active.input?.searchStringsArray?.length ?? 0) * (active.input?.maxCrawledPlacesPerSearch ?? 0)
+      : active.input?.maxItems ?? active.input?.searchLimit ?? 0;
+    const datasetLimit = Math.min(1000, Math.max(sourceRun.limit, requestedItems,
+      active.source === "web" ? 20 : active.source === "instagram" ? 3 : 0));
     try {
       const items = await apify(`datasets/${idPath(run.defaultDatasetId)}/items?limit=${datasetLimit}&clean=true`);
       if (!Array.isArray(items)) throw new ApiError(502, "Apify returned an invalid results dataset.");
@@ -498,9 +496,8 @@ async function refreshQueuedJob(job) {
     } catch (error) {
       if (error?.providerStatus !== 402 && !timedOut) {
         await DataCollectionJob.updateOne({
-          _id: job._id, activeRequest: active.key,
-          queuedRequests: { $elemMatch: { key: active.key, state: "processing" } },
-        }, { $set: { "queuedRequests.$.state": "running" } });
+          ...scope, queuedRequests: { $elemMatch: { key: active.key, state: "processing", processingAt } },
+        }, { $set: { "queuedRequests.$[request].state": "running" } }, { arrayFilters: requestFilter });
         throw error;
       }
       issues.add("Apify dataset could not be read.");
@@ -534,7 +531,6 @@ async function refreshQueuedJob(job) {
       const sourceId = `${source}:${record.sourceId.slice(0, 1000)}`;
       if (seen.has(sourceId)) {
         stats.duplicates += 1;
-        stats.skipped += 1;
         continue;
       }
       seen.add(sourceId);
@@ -563,33 +559,56 @@ async function refreshQueuedJob(job) {
       if (!error.writeErrors?.length || error.writeErrors.some(({ code }) => code !== 11000)) throw error;
     }
   }
-  const transientFailure = run?.status === "FAILED" &&
-    /temporary|timeout|timed out|rate.limit|service unavailable/i.test(run.statusMessage ?? "");
-  if (run?.status === "TIMED-OUT" || transientFailure) {
-    if (retryActor(source, (active.attempt ?? 0) + 1)) {
-      sourceRun.timedOutIds = [...new Set([...(sourceRun.timedOutIds ?? []), active.id])];
-      sourceRun.retryAfter = new Date(Date.now() + cooldownMs);
+  const transientFailure = run?.status === "FAILED" && (prioritizedFallback(source) ||
+    /temporary|timeout|timed out|rate.limit|service unavailable/i.test(run.statusMessage ?? ""));
+  const searchFoundNoMatches = source === "instagram" ? stats.raw === 0 : source === "linkedin" && records.length === 0;
+  const retryNoMatches = successful && searchFoundNoMatches && !existingCount && (active.attempt ?? 0) === 0 &&
+    !job.queuedRequests.some((request) => request.source === source && request.emptyResultFallback);
+  let fallbackActors;
+  if (run?.status === "TIMED-OUT" || transientFailure || retryNoMatches) {
+    const actors = searchActors(active);
+    const attempt = active.attempt ?? 0;
+    if (retryActor(actors, attempt + 1)) {
+      if (prioritizedFallback(source)) {
+        fallbackActors = actors;
+        if (retryNoMatches) issues.add("The primary actor returned no matches for a search, so the fallback was queued.");
+      } else {
+        sourceRun.timedOutIds = [...new Set([...(sourceRun.timedOutIds ?? []), active.id])];
+        sourceRun.retryAfter = new Date(Date.now() + cooldownMs);
+      }
     }
   }
-  const queueAfter = (job.queuedRequests ?? []).map((item) => item.key === active.key
-    ? { ...item, state: successful ? "completed" : "failed", completedAt: new Date() } : item);
+  const searchCompleted = successful || active.emptyResultFallback;
+  const finalState = searchCompleted ? "completed" : "failed";
+  const reachedSourceLimit = job.reviewRequired && successful && preview.length >= sourceRun.limit;
+  const queueAfter = job.queuedRequests.map((item) => {
+    if (item.key === active.key) return { ...item, state: fallbackActors ? "queued" : finalState };
+    if (reachedSourceLimit && item.source === source && item.state === "queued") return { ...item, state: "skipped" };
+    return item;
+  });
   const sourceHasPending = queueAfter.some((item) => item.source === source &&
     ["queued", "starting", "running", "processing"].includes(item.state));
-  const sourceStatus = sourceHasPending ? "queued" : sourceOutcome(completedQueueRequestCount(queueAfter, source), sourceRun.expectedRuns);
+  const sourceStatus = sourceHasPending ? "queued" : queuedSourceOutcome(queueAfter, sourceRun);
   const cumulativeStats = {
     raw: (sourceRun.stats?.raw ?? 0) + stats.raw,
     skipped: (sourceRun.stats?.skipped ?? 0) + stats.skipped,
     duplicates: (sourceRun.stats?.duplicates ?? 0) + stats.duplicates,
   };
   await DataCollectionJob.updateOne({
-    _id: job._id, status: "running", activeRequest: active.key,
-    queuedRequests: { $elemMatch: { key: active.key, state: "processing" } },
-    "sourceRuns.source": source,
+    ...scope, queuedRequests: { $elemMatch: { key: active.key, state: "processing", processingAt } },
   }, {
     $set: {
-      activeRequest: null,
-      "queuedRequests.$.state": successful ? "completed" : "failed",
-      "queuedRequests.$.completedAt": new Date(),
+      ...(fallbackActors ? {
+        "queuedRequests.$[request].state": "queued",
+        "queuedRequests.$[request].retryOf": active.id,
+        "queuedRequests.$[request].actorPlan": fallbackActors,
+        "queuedRequests.$[request].capacityAttempts": 0,
+        ...(retryNoMatches && { "queuedRequests.$[request].emptyResultFallback": true }),
+      } : {
+        "queuedRequests.$[request].state": finalState,
+        "queuedRequests.$[request].completedAt": new Date(),
+      }),
+      ...(reachedSourceLimit && { "queuedRequests.$[unneeded].state": "skipped" }),
       "sourceRuns.$[source].status": sourceStatus,
       "sourceRuns.$[source].issues": [...issues],
       "sourceRuns.$[source].timedOutIds": sourceRun.timedOutIds ?? [],
@@ -597,15 +616,16 @@ async function refreshQueuedJob(job) {
       "sourceRuns.$[source].stats": cumulativeStats,
       ...(preview && { "sourceRuns.$[source].preview": preview }),
     },
-  }, { arrayFilters: [{ "source.source": source }] });
-
-  job = await DataCollectionJob.findById(job._id);
-  await startNextQueuedRequest(job._id);
-  job = await DataCollectionJob.findById(job._id);
-  return finishQueuedJob(job);
+    ...(fallbackActors && { $unset: {
+      "queuedRequests.$[request].id": "", "queuedRequests.$[request].retryAt": "", "queuedRequests.$[request].completedAt": "",
+    } }),
+  }, { arrayFilters: [...requestFilter, { "source.source": source },
+    ...(reachedSourceLimit ? [{ "unneeded.source": source, "unneeded.state": "queued" }] : []),
+  ] });
 }
 
 async function refreshJob(job) {
+  if (job.cancellingAt && ["starting", "running"].includes(job.status)) return refreshCancellation(job);
   if (job.queuedRequests) return refreshQueuedJob(job);
   const sourceRuns = getSourceRuns(job).map((entry) => entry.toObject?.() ?? entry);
   if (job.status === "starting" && Date.now() - (job.attemptStartedAt ?? job.createdAt).getTime() > 7 * 60000) {
@@ -652,7 +672,7 @@ async function refreshJob(job) {
       const request = entry.requests?.find((item) => item.id === id);
       const temporaryFailure = run?.status === "TIMED-OUT" ||
         (run?.status === "FAILED" && /temporary|timeout|timed out|rate.limit|service unavailable/i.test(run.statusMessage ?? ""));
-      return temporaryFailure && request && retryActor(source, (request.attempt ?? Number(Boolean(request.retried))) + 1);
+      return temporaryFailure && request && retryActor(request.actorPlan ?? legacyActorIds(source), (request.attempt ?? Number(Boolean(request.retried))) + 1);
     });
     const retryAfter = timedOutIds.length ? new Date(Date.now() + cooldownMs) : null;
     const issues = new Set(entry.issues);
@@ -723,6 +743,10 @@ function sourceOutcome(successes, expected) {
   return successes < expected ? "partial" : "completed";
 }
 
+const queuedSourceOutcome = (queue, entry) => sourceOutcome(
+  completedQueueRequestCount(queue, entry.source) + (entry.completedBeforeQueue ?? 0), entry.expectedRuns,
+);
+
 export async function getRun(userId, id) {
   const lookup = id
     ? await DataCollectionJob.findOne({ _id: id, userId })
@@ -758,32 +782,66 @@ export async function getRun(userId, id) {
 }
 
 
-export async function cancelRun(userId, id) {
-  const job = await DataCollectionJob.findOne({ _id: id, userId, status: "running" });
-  if (!job) throw ApiError.conflict("This collection is no longer running.");
-  if (job.queuedRequests && job.activeRequest) {
-    const active = job.queuedRequests.find(({ key }) => key === job.activeRequest);
-    if (active?.state === "starting") {
-      throw ApiError.conflict("An Apify start is being confirmed. Wait a moment, then cancel again.");
-    }
-  }
+async function refreshCancellation(job) {
+  const checkAt = new Date();
+  const scope = { _id: job._id, status: activeStatus, cancellingAt: job.cancellingAt };
+  const claimed = await DataCollectionJob.findOneAndUpdate({ ...scope,
+    $or: [{ cancelCheckAt: null }, { cancelCheckAt: { $lt: new Date(checkAt.getTime() - 60_000) } }],
+  }, { $set: { cancelCheckAt: checkAt } }, { returnDocument: "after" });
+  if (!claimed) return DataCollectionJob.findById(job._id);
+
+  job = claimed;
   const ids = job.queuedRequests
-    ? [job.queuedRequests.find(({ key, state }) => key === job.activeRequest && state === "running")?.id].filter(Boolean)
+    ? job.queuedRequests.filter(({ state, id }) => state === "running" && id).map(({ id }) => id)
     : [...new Set(getSourceRuns(job).filter(({ status }) => status === "running").flatMap(({ runIds }) => runIds))];
-  const outcomes = await Promise.allSettled(ids.map((runId) => apify(`actor-runs/${idPath(runId)}/abort`, {})));
-  if (outcomes.some(({ status }) => status === "rejected")) {
-    throw new ApiError(502, "Cancellation could not be confirmed for every source. Check progress and try again.");
+  const outcomes = await Promise.allSettled(ids.map(async (runId) => {
+    const path = `actor-runs/${idPath(runId)}`;
+    const { data: run } = await apify(path);
+    if (!run?.status) throw new ApiError(502, "Apify returned no run status.");
+    if (!ACTOR_ACTIVE_STATES.has(run.status)) return true;
+    if (!["READY", "RUNNING"].includes(run.status)) return false;
+    try {
+      const { data: stopped } = await apify(`${path}/abort`, {});
+      return Boolean(stopped?.status && !ACTOR_ACTIVE_STATES.has(stopped.status));
+    } catch (error) {
+      const { data: latest } = await apify(path);
+      if (latest?.status && !ACTOR_ACTIVE_STATES.has(latest.status)) return true;
+      throw error;
+    }
+  }));
+  const check = { ...scope, cancelCheckAt: checkAt };
+  const denied = outcomes.some(({ status, reason }) => status === "rejected" && [401, 403].includes(reason?.providerStatus));
+  if (denied) {
+    await DataCollectionJob.updateOne(check, { $unset: { cancellingAt: "", cancelCheckAt: "" } });
+    throw new ApiError(502, "Apify denied cancellation. Check the GTM token's permission to abort Actor runs.");
   }
-  await DataCollectionJob.updateOne({ _id: id, userId, status: "running" }, {
+  const starting = job.queuedRequests?.some((request) => request.state === "starting" &&
+    checkAt.getTime() - new Date(request.startedAt ?? job.createdAt).getTime() <= unconfirmedStartWaitMs());
+  if (starting || outcomes.some(({ status, value }) => status === "rejected" || !value)) {
+    return (await DataCollectionJob.findOneAndUpdate(check, { $unset: { cancelCheckAt: "" } },
+      { returnDocument: "after" })) ?? DataCollectionJob.findById(job._id);
+  }
+  return (await DataCollectionJob.findOneAndUpdate(check, {
+    $unset: { cancellingAt: "", cancelCheckAt: "" },
     $set: {
       status: "cancelled", completedAt: new Date(), activeRequest: null,
-      "sourceRuns.$[active].status": "cancelled",
+      ...(job.sourceRuns?.length && { "sourceRuns.$[active].status": "cancelled" }),
       ...(job.queuedRequests && { "queuedRequests.$[pending].state": "cancelled" }),
     },
-  }, { arrayFilters: [
-    { "active.status": { $in: ["queued", "running"] } },
-    ...(job.queuedRequests ? [{ "pending.state": { $in: ["queued", "running", "processing"] } }] : []),
-  ] });
+  }, { returnDocument: "after", arrayFilters: [
+    ...(job.sourceRuns?.length ? [{ "active.status": { $in: ["starting", "queued", "running"] } }] : []),
+    ...(job.queuedRequests ? [{ "pending.state": { $in: ["queued", ...activeQueueStates] } }] : []),
+  ] })) ?? DataCollectionJob.findById(job._id);
+}
+
+export async function cancelRun(userId, id) {
+  let job = await DataCollectionJob.findOne({ _id: id, userId });
+  if (!job) throw ApiError.notFound("Collection run not found.");
+  if (job.queuedRequests && job.activeRequest && !job.cancellingAt) job = await restoreSerialQueue(job);
+  if (["starting", "running"].includes(job.status) && !job.cancellingAt) {
+    await DataCollectionJob.updateOne({ _id: id, userId, status: activeStatus, cancellingAt: null },
+      { $set: { cancellingAt: new Date() } });
+  }
   return getRun(userId, id);
 }
 
@@ -877,12 +935,19 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
   const runPath = `emailEnrichmentRuns.${key}`;
   const owner = { _id: id, userId };
   const saved = await Lead.findOne({ jobId: id, userId, sourceId: leadId }).select("apollo").lean();
-  const contact = { ...saved?.apollo, ...job.apolloPreview?.[key] };
+  const previewContact = job.apolloPreview?.[key];
+  const savedContact = previewContact ? {} : saved?.apollo;
+  const contact = { ...saved?.apollo, ...previewContact };
   let requestId = job.emailEnrichmentRuns?.[key];
   if (mode === "poll" && (!requestId || contact.emailLookup?.status !== "pending")) return getRun(userId, id);
-  if (mode !== "poll" && requestId && contact.emailLookup?.status === "pending") return getRun(userId, id);
+  if (requestId === "starting" || (mode !== "poll" && requestId)) return getRun(userId, id);
 
   const source = mode === "guess" ? "OpenLeads" : "FullEnrich";
+  const hasEmail = Boolean(contact.email);
+  const hasMobile = Boolean(contact.mobile || contact.apolloDirectPhones?.length);
+  const missingField = hasEmail === hasMobile ? "both" : hasEmail ? "mobile" : "email";
+  const field = mode === "poll" ? contact.emailLookup.field ?? "both"
+    : mode === "fullenrich" ? missingField : "email";
   const name = String(contact.name || record.contactName || record.personName || "").trim();
   const [first, ...last] = name.split(/\s+/);
   const domain = businessDomain(record.website);
@@ -890,15 +955,13 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
     /^https:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[\w%-]+(?:[/?#]|$)/i.test(url || ""));
   const company = contact.company || record.company || record.name;
   const outcome = async (status, message, fields = {}, clearRun = false) => {
-    const changes = { ...(job.apolloPreview?.[key] ? {} : saved?.apollo), ...fields, emailLookup: { source, status, message } };
-    await DataCollectionJob.updateOne(owner, {
+    const changes = { ...savedContact, ...fields, emailLookup: { source, field, status, message } };
+    await DataCollectionJob.updateOne({ ...owner, [runPath]: requestId ?? { $exists: false } }, {
       $set: Object.fromEntries(Object.entries(changes).map(([key, value]) => [`${contactPath}.${key}`, value])),
       ...(clearRun && { $unset: { [runPath]: 1 } }),
     });
     return getRun(userId, id);
   };
-  const hasEmail = Boolean(contact.email);
-  const hasMobile = Boolean(contact.mobile);
   if (mode === "guess") {
     if (hasEmail || record.sourceEmail) return outcome("skipped", "An email is already available.");
     if (!first || !last.length || !domain) return outcome("needs-review", "Guess email needs a contact’s full name and an official company domain.");
@@ -913,6 +976,9 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
       });
     } catch (error) { return outcome("unavailable", error.message); }
   }
+  if (mode === "fullenrich-email" && hasEmail) {
+    return getRun(userId, id);
+  }
   if (!requestId && hasEmail && hasMobile) {
     return outcome("skipped", "A work email and direct phone are already available.");
   }
@@ -922,16 +988,22 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
   if (!requestId) {
     const claim = await DataCollectionJob.updateOne({ ...owner, [runPath]: { $exists: false } }, { $set: { [runPath]: "starting" } });
     if (!claim.matchedCount) return getRun(userId, id);
+    requestId = "starting";
+    let startedId;
     try {
-      requestId = await startFullEnrich(profile ? { linkedin_url: profile } : {
+      startedId = await startFullEnrich(profile ? { linkedin_url: profile } : {
         first_name: first, last_name: last.join(" "), ...(domain ? { domain } : { company_name: company }),
-      }, hasEmail ? "mobile" : hasMobile ? "email" : "both");
-      await DataCollectionJob.updateOne(owner, {
-        $set: { [runPath]: requestId, [`${contactPath}.emailLookup`]: { source, status: "pending", message: "Checking FullEnrich…" } },
-      });
+      }, field);
     } catch (error) { return outcome("unavailable", error.message, {}, true); }
+    await DataCollectionJob.updateOne({ ...owner, [runPath]: requestId }, {
+      $set: {
+        ...Object.fromEntries(Object.entries(savedContact ?? {}).map(([name, value]) => [`${contactPath}.${name}`, value])),
+        [runPath]: startedId,
+        [`${contactPath}.emailLookup`]: { source, field, status: "pending", message: "Checking FullEnrich…" },
+      },
+    });
+    requestId = startedId;
   }
-  if (requestId === "starting") return getRun(userId, id);
   try {
     const lookup = await getFullEnrichResult(requestId);
     if (lookup.status === "pending") return getRun(userId, id);
@@ -940,11 +1012,11 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
     const email = ["DELIVERABLE", "HIGH_PROBABILITY", "CATCH_ALL"].map((status) =>
       emails.find((entry) => entry?.email && entry.status === status)).find(Boolean);
     const mobile = info?.most_probable_phone;
-    const foundEmail = !hasEmail && Boolean(email);
-    const foundMobile = !hasMobile && Boolean(mobile?.number);
+    const foundEmail = field !== "mobile" && !hasEmail && Boolean(email);
+    const foundMobile = field !== "email" && !hasMobile && Boolean(mobile?.number);
     const foundFields = [foundEmail && "a work email", foundMobile && "a direct phone"].filter(Boolean);
     if (!foundFields.length) {
-      const missing = hasEmail ? "a direct phone" : hasMobile ? "a work email" : "a work email or direct phone";
+      const missing = field === "mobile" ? "a direct phone" : field === "email" ? "a work email" : "a work email or direct phone";
       return outcome("not-found", `FullEnrich did not find ${missing}.`, {}, true);
     }
     return outcome("found", `FullEnrich found ${foundFields.join(" and ")}.`, {
@@ -1062,14 +1134,14 @@ async function retryLegacyTimedOutSource(userId, id, source) {
   for (const oldId of next.timedOutIds) {
     const previous = next.requests.find((request) => request.id === oldId);
     const attempt = (previous?.attempt ?? Number(Boolean(previous?.retried))) + 1;
-    const actor = retryActor(source, attempt);
+    const actor = retryActor(previous?.actorPlan ?? legacyActorIds(source), attempt);
     const input = previous?.input;
     if (!input || !actor) {
       next.timedOutIds = next.timedOutIds.filter((runId) => runId !== oldId);
       continue;
     }
     try {
-      const { data } = await apify(`acts/${actor}/runs?timeout=${actorTimeoutSeconds()}`, buildFallbackInput(actor, input));
+      const { data } = await apify(`acts/${actor}/runs?timeout=${searchTimeoutSeconds(source)}`, buildFallbackInput(actor, input));
       if (!data?.id) throw new ApiError(502, "Retry start was not confirmed. Check Apify Console.");
       next.runIds = next.runIds.map((runId) => runId === oldId ? data.id : runId);
       next.requests = next.requests.map((request) => request.id === oldId ? { id: data.id, input, retried: true, attempt } : request);
@@ -1097,42 +1169,58 @@ async function retryLegacyTimedOutSource(userId, id, source) {
 export async function retryTimedOutSource(userId, id, source) {
   const job = await DataCollectionJob.findOne({ _id: id, userId });
   if (!job) throw ApiError.notFound("Collection run not found.");
-  if (!job.queuedRequests) return retryLegacyTimedOutSource(userId, id, source);
   if (!job.reviewRequired || !["completed", "failed"].includes(job.status)) {
     throw ApiError.conflict("This collection is no longer available for retry.");
   }
   const entry = job.sourceRuns.find((item) => item.source === source);
-  if (!entry?.timedOutIds?.length) throw ApiError.conflict("This source has no timed-out searches available to retry.");
+  if (!entry) throw ApiError.conflict("This source is unavailable for retry.");
+  const blocked = capacityRequests(job, source);
+  if (!job.queuedRequests && !blocked.length) return retryLegacyTimedOutSource(userId, id, source);
+  if (!entry.timedOutIds?.length && !blocked.length) throw ApiError.conflict("This source has no failed searches available to retry.");
   if (entry.retryAfter > new Date()) throw ApiError.conflict(`This source is cooling down for ${cooldownMinutes} minutes.`);
 
-  const retries = entry.timedOutIds.flatMap((oldId, index) => {
+  const queue = job.queuedRequests ?? [];
+  const retries = (entry.timedOutIds ?? []).flatMap((oldId, index) => {
     const previous = entry.requests?.find((request) => request.id === oldId);
-    const original = job.queuedRequests.find((request) => request.id === oldId);
+    const original = queue.find((request) => request.id === oldId);
     const attempt = previous?.attempt ?? 0;
-    if (!previous?.input || !retryActor(source, attempt + 1)) return [];
+    const actorPlan = previous?.actorPlan ?? original?.actorPlan ?? legacyActorIds(source);
+    if (!previous?.input || !retryActor(actorPlan, attempt + 1)) return [];
     return [{
       key: `retry:${oldId}:${Date.now()}:${index}`,
       requestKey: previous.requestKey ?? original?.requestKey ?? original?.key ?? oldId,
-      source, input: previous.input, attempt, retryOf: oldId, state: "queued",
+      source, input: previous.input, attempt, actorPlan, retryOf: oldId, state: "queued",
     }];
   });
+  retries.push(...blocked.map((request, index) => ({ ...request,
+    key: `capacity:${source}:${Date.now()}:${index}`, source, state: "queued",
+  })));
   if (!retries.length) {
     throw ApiError.conflict("No configured fallback actor remains for these timed-out searches.");
   }
+  const sourceRuns = job.sourceRuns.map((item) => {
+    const current = item.toObject();
+    if (!job.queuedRequests) {
+      current.completedBeforeQueue = item.status === "completed" ? item.expectedRuns
+        : Math.max(0, item.runIds.length - (item.timedOutIds?.length ?? 0));
+    }
+    if (item.source === source) {
+      Object.assign(current, { timedOutIds: [], retryAfter: null, status: "queued",
+        issues: (current.issues ?? []).filter((issue) => !capacityIssue.test(issue)) });
+    }
+    return current;
+  });
   let claimed;
   try {
     claimed = await DataCollectionJob.findOneAndUpdate({
-      _id: id, userId, status: job.status,
-      sourceRuns: { $elemMatch: { source, timedOutIds: { $in: entry.timedOutIds }, retryAfter: entry.retryAfter ?? null } },
+      _id: id, userId, status: job.status, updatedAt: job.updatedAt,
       $or: [{ expiresAt: { $exists: false } }, { expiresAt: { $gt: new Date() } }],
     }, {
       $set: {
-        status: "starting",
+        status: "running",
         attemptStartedAt: new Date(),
-        queuedRequests: [...job.queuedRequests, ...retries],
-        "sourceRuns.$.timedOutIds": [],
-        "sourceRuns.$.retryAfter": null,
-        "sourceRuns.$.status": "queued",
+        queuedRequests: [...queue, ...retries],
+        sourceRuns,
       },
     }, { new: true });
   } catch (error) {
@@ -1141,16 +1229,5 @@ export async function retryTimedOutSource(userId, id, source) {
   }
   if (!claimed) throw ApiError.conflict("This collection changed or its preview expired.");
 
-  const first = await startNextQueuedRequest(id);
-  let updated = await DataCollectionJob.findById(id);
-  if (first.uncertain) return jobView(updated);
-  if (updated.status === "starting") {
-    updated = await DataCollectionJob.findOneAndUpdate(
-      { _id: id, status: "starting" },
-      { $set: { status: "running" } },
-      { new: true },
-    ) ?? updated;
-  }
-  if (!updated.activeRequest) updated = await finishQueuedJob(updated);
-  return jobView(updated);
+  return jobView(claimed);
 }

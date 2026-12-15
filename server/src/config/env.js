@@ -51,6 +51,12 @@ export const env = Object.freeze({
     fullEnrichApiKey: process.env.FULLENRICH_API_KEY?.trim() || "",
     openLeadsPython: process.env.OPENLEADS_PYTHON?.trim() || "python",
   },
+  contactVerification: {
+    whatsappActorId: process.env.APIFY_WHATSAPP_VALIDATOR_ACTOR_ID?.trim() || "njRI9qaTzWS5kwzeh",
+    whatsappFallbackActorId: process.env.APIFY_WHATSAPP_FALLBACK_ACTOR_ID?.trim() || "",
+    emailVerifierActorId: process.env.APIFY_EMAIL_VERIFIER_ACTOR_ID?.trim() || "rMMUYawDy2g1tELh2",
+    emailFallbackActorId: process.env.APIFY_EMAIL_FALLBACK_ACTOR_ID?.trim() || "",
+  },
 
   mail: {
     host: process.env.BREVO_SMTP_HOST,
@@ -68,13 +74,18 @@ export const env = Object.freeze({
   },
 
   // AI keys stay on the server. Never expose these through VITE_ variables.
-  // Only Google Gemini is used for AI recommendations. Anthropic/Claude has been removed.
+  // Provider credentials are server-only; never expose them through VITE_ variables.
   ai: {
     geminiApiKey: process.env.GEMINI_API_KEY || "",
     geminiModel: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+    compatibleApiKey: process.env.AI_API_KEY?.trim() || "",
+    compatibleBaseUrl: process.env.AI_BASE_URL?.trim().replace(/\/+$/, "") || "",
     requestTimeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS) > 0
       ? Math.min(Math.floor(Number(process.env.AI_REQUEST_TIMEOUT_MS)), 2147483647) || 90000
       : 90000,
+    qwenTimeoutMs: Number(process.env.AI_QWEN_TIMEOUT_MS) > 0
+      ? Math.min(Math.floor(Number(process.env.AI_QWEN_TIMEOUT_MS)), 2147483647) || 150000
+      : 150000,
     maxOutputTokens: Number(process.env.AI_MAX_OUTPUT_TOKENS) || 4096,
   },
 });

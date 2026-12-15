@@ -21,7 +21,7 @@ function ScoreMeter({ label, score }) {
   );
 }
 
-export default function ModelSelection({ value, onChange, styleValue, onStyleChange, modelSelector, modelOptionsError }) {
+export default function ModelSelection({ value, onChange, styleValue, onStyleChange, modelSelector, modelOptionsError, failoverEnabled = true, disabled = false }) {
   return (
     <div className="air-model-and-style">
       <section className="air-model-section" aria-labelledby="air-model-title">
@@ -29,7 +29,7 @@ export default function ModelSelection({ value, onChange, styleValue, onStyleCha
           <div>
             <span className="air-kicker">STEP 1 · MODEL</span>
             <h2 id="air-model-title">AI model</h2>
-            <p>Automatic tries enabled models in order.</p>
+            <p>{failoverEnabled ? "Choose any enabled model above. If it fails, the next enabled model is tried automatically." : "Choose which enabled model to use for this service qualification setup."}</p>
             {modelSelector}
             {modelOptionsError && <p role="status">{modelOptionsError}</p>}
           </div>
@@ -43,6 +43,7 @@ export default function ModelSelection({ value, onChange, styleValue, onStyleCha
               <button
                 key={model.id}
                 type="button"
+                disabled={disabled}
                 className={`air-model-card ${selected ? "is-selected" : ""}`}
                 onClick={() => onChange(model.id)}
                 aria-pressed={selected}
@@ -90,6 +91,7 @@ export default function ModelSelection({ value, onChange, styleValue, onStyleCha
               <button
                 key={style.id}
                 type="button"
+                disabled={disabled}
                 className={`air-style-card ${selected ? "is-selected" : ""}`}
                 onClick={() => onStyleChange(style.id)}
                 aria-pressed={selected}

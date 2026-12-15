@@ -7,6 +7,7 @@ import { RECOMMENDATION_MODELS, RECOMMENDATION_STATUS } from "../constants/recom
 import { buildCampaignContext, assertCampaignReady } from "./context/campaignContext.service.js";
 import { buildRecommendationPrompts } from "./context/promptBuilder.service.js";
 import { generateWithSelectedProvider, selectGeminiModels } from "./providers/aiProvider.service.js";
+import { generateQwenRecommendation } from "./providers/qwenRecommendation.service.js";
 import { getGeminiModels } from "./admin/geminiModels.service.js";
 import { normalizeRecommendationOutput, parseJsonObject } from "./recommendationOutput.service.js";
 import { getOrCreateRecommendationConfig } from "./admin/recommendationConfig.service.js";
@@ -34,6 +35,7 @@ export function serializeRecommendation(document) {
   }
   result.model = {
     id: result.modelId,
+    requestedModel: result.requestedModel,
     provider: result.provider,
     providerModel: result.providerModel,
   };
@@ -66,13 +68,13 @@ async function trackCampaignRecommendation(userId, input) {
   const attempt = {
     userId,
     campaignId: input.campaignId,
-    model: env.ai.geminiModel.replace(/^models\//, ""),
+    requestedModel: input.geminiModel ?? "auto",
     outcome: "failed",
   };
 
   try {
     const result = await createCampaignRecommendation(userId, input, attempt);
-    attempt.outcome = "gemini";
+    attempt.outcome = result.model?.provider || "failed";
     attempt.recommendationId = result.id;
     return result;
   } catch (error) {
@@ -107,8 +109,8 @@ async function createCampaignRecommendation(userId, input, attempt) {
     buildCampaignContext(campaign, userId),
     getOrCreateRecommendationConfig(),
   ]);
-  const models = selectGeminiModels(getGeminiModels(config), input.geminiModel);
-  attempt.model = models[0];
+  const configuredModels = getGeminiModels(config);
+  const models = selectGeminiModels(configuredModels, attempt.requestedModel);
 
   const enabledSections = config.sections
     .filter((section) => section.enabled)
@@ -125,20 +127,36 @@ async function createCampaignRecommendation(userId, input, attempt) {
 
   const startedAt = Date.now();
   const exampleFile = config.exampleFile;
-  if (!exampleFile?.uri || !(exampleFile.expiresAt > new Date(startedAt + env.ai.requestTimeoutMs))) {
+  const usesGemini = configuredModels.find(({ id }) => id === models[0])?.provider === "gemini";
+  if (usesGemini && (!exampleFile?.uri || !(exampleFile.expiresAt > new Date(startedAt + env.ai.requestTimeoutMs)))) {
     throw new ApiError(503, "The Gemini campaign examples file is unavailable. Ask an administrator to run the examples refresh.");
   }
-  const prompts = buildRecommendationPrompts({
+  const promptContext = {
     campaignContext,
-    useExampleFile: true,
-    sections: enabledSections,
     adminInstructions: config.adminInstructions,
     recommendationStyle: input.recommendationStyle,
-  });
+  };
+  const prompts = buildRecommendationPrompts({ ...promptContext, useExampleFile: usesGemini, sections: enabledSections });
 
   let providerResult;
   try {
-    providerResult = await generateWithSelectedProvider({ modelKey: input.model, models, ...prompts, exampleFile });
+    const validateOutput = (text) => {
+      const parsed = parseJsonObject(text);
+      const returnedSections = new Set(parsed.sections?.map?.((section) => section?.id));
+      if (!enabledSections.every(({ id }) => returnedSections.has(id))) {
+        throw new ApiError(502, "The selected AI model omitted an enabled recommendation section.");
+      }
+      const assessment = parsed.assessment;
+      if (!["recommendation", "rationale", "validation"].every((field) =>
+        typeof assessment?.[field] === "string" && assessment[field].trim()
+      )) throw new ApiError(502, "The selected AI model did not provide a complete campaign assessment.");
+      return normalizeRecommendationOutput(parsed, { campaign: campaignContext.campaign, enabledSections });
+    };
+    providerResult = await generateWithSelectedProvider({
+      modelKey: input.model, models, ...prompts, exampleFile, validateOutput,
+      generateCompatible: (options) => generateQwenRecommendation({ ...options, sections: enabledSections, promptContext }),
+      onModelFailure: (failure) => (attempt.modelFailures ??= []).push(failure),
+    });
     attempt.providerStatus = 200;
     attempt.model = providerResult.providerModel;
     attempt.totalTokens = providerResult.totalTokens;
@@ -149,29 +167,15 @@ async function createCampaignRecommendation(userId, input, attempt) {
     throw error;
   }
 
-  const parsed = parseJsonObject(providerResult.text);
-  const returnedSections = new Set(parsed.sections?.map?.((section) => section?.id));
-  if (!enabledSections.every(({ id }) => returnedSections.has(id))) {
-    throw new ApiError(502, "Gemini omitted an enabled recommendation section. Please regenerate.");
-  }
-  const assessment = parsed.assessment;
-  if (!["recommendation", "rationale", "validation"].every((field) =>
-    typeof assessment?.[field] === "string" && assessment[field].trim()
-  )) {
-    throw new ApiError(502, "Gemini did not provide a complete campaign assessment. Please regenerate.");
-  }
-  const normalized = normalizeRecommendationOutput(parsed, {
-    campaign: campaignContext.campaign,
-    enabledSections,
-  });
   const durationMs = Date.now() - startedAt;
 
   const recommendation = await AIRecommendation.create({
     userId,
     campaignId: campaign._id,
-    ...normalized,
+    ...providerResult.parsed,
     status: RECOMMENDATION_STATUS.PENDING,
     modelId: input.model,
+    requestedModel: attempt.requestedModel,
     provider: providerResult.provider,
     providerModel: providerResult.providerModel,
     campaignName: campaign.name,

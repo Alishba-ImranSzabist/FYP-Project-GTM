@@ -1,5 +1,50 @@
-import {useEffect,useRef} from 'react';
-import {X,Check,Mail,Phone,User,MapPin} from 'lucide-react';
-import {criteria,weights} from '../Services/qualificationStore';
-import {SafeLink} from './LeadTable';
-export default function LeadDetails({lead,onClose,onApprove,onReject}){const ref=useRef(null);useEffect(()=>{ref.current?.showModal();},[]);return <dialog ref={ref} className="lq-dialog" onCancel={e=>{e.preventDefault();onClose();}}><div className="lq-row"><h2>Lead Details</h2><button className="lq-btn" aria-label="Close details" onClick={onClose}><X size={18}/></button></div><h3>{lead.name}</h3><p><MapPin size={15}/> {lead.location||'Unknown location'}</p><div className="lq-score"><small>Preview qualification score</small><h2>{lead.score}/100 · {lead.status}</h2></div><h3>Score breakdown</h3>{criteria.map((c,i)=><div className="lq-meter" key={c}><span>{c}</span><progress max={weights[i]} value={lead.scores[i]}/><strong>{lead.scores[i]}/{weights[i]}</strong></div>)}<h3>Qualification reasoning</h3><p>Illustrative frontend scores only. Campaign fit, audience fit and intent require real AI analysis before production use.</p><h3>Contact information</h3><p><User size={15}/> {lead.contact?.name||'Not available'}</p><p><Mail size={15}/> {lead.contact?.email||lead.sourceDetails?.email||'Not available'}</p>{lead.phones?.map((p,i)=><p key={p.key||i}><Phone size={15}/> {p.number} · {p.source}</p>)}<h3>Supporting evidence</h3><p><SafeLink url={lead.sourceUrl}>Original source</SafeLink></p><p><SafeLink url={lead.companyWebsite}>Company website</SafeLink></p><div className="lq-row"><button className="lq-btn" disabled={lead.decision!=='Pending'} onClick={onReject}>Reject lead</button><button className="lq-btn lq-primary" disabled={lead.status!=='Qualified'||lead.decision==='Rejected'} onClick={onApprove}><Check size={16}/> {lead.decision==='Approved'?'Open Lead Pipeline':'Approve lead & send to pipeline'}</button></div></dialog>}
+import { useEffect, useRef } from 'react';
+import '../LeadDetailsDialog.css';
+import { X, Check, Mail, Phone, User, MapPin } from 'lucide-react';
+import { criteria, weights } from '../Services/qualificationStore';
+import { SafeLink } from './LeadTable';
+
+const verificationLabel = (status, kind = 'email') => kind === 'whatsapp' ? ({
+  registered: 'WhatsApp account found', not_registered: 'Not on WhatsApp', unknown: 'WhatsApp check inconclusive',
+  not_configured: 'WhatsApp verifier not configured', access_denied: 'WhatsApp check blocked by Apify permissions',
+  skipped_missing_country_code: 'WhatsApp check skipped: country code is missing',
+})[status] || status : ({
+  valid: 'Mailbox verified', invalid: 'Invalid email', accept_all: 'Catch-all domain. This mailbox is unconfirmed.',
+  mailbox_unconfirmed: 'Email account found. Mailbox is unconfirmed.', do_not_mail: 'Do not email',
+  disposable: 'Disposable email', unknown: 'Email check inconclusive', pending: 'Email check pending',
+  claimed_email: 'Email owner requested no processing', not_configured: 'Email verifier not configured', invalid_format: 'Email format is invalid',
+})[status] || status;
+
+export default function LeadDetails({ lead, onClose, onApprove, onReject, actionsDisabled = false, decisionError }) {
+  const ref = useRef(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  const breakdown = lead.criteriaEvidence || criteria.map((criterion, index) => ({
+    criterion, points: lead.scores?.[index] || 0,
+    rating: weights[index] ? Math.round((lead.scores?.[index] || 0) * 100 / weights[index]) : 0,
+    evidence: '',
+  }));
+  return <dialog ref={ref} className="lq-dialog lead-details-dialog" aria-labelledby="lq-details-title" onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    <header className="lq-row lead-details-dialog__header"><h2 id="lq-details-title">Lead Details</h2><button className="lq-btn" aria-label="Close details" onClick={onClose}><X size={18}/></button></header>
+    <div className="lead-details-dialog__body" tabIndex={0} role="region" aria-label="Lead information">
+      <h3>{lead.name}</h3><p><MapPin size={15}/> {lead.location || 'Unknown location'}</p>
+      <div className="lq-score"><small>AI qualification score</small><h2>{lead.score}% · {lead.status}</h2>
+        <p>Reachability: {lead.contactReadiness || 'Not assessed'}</p></div>
+      <h3>Score breakdown</h3>{breakdown.map((item) => <div className="lq-meter lead-details-dialog__meter" key={item.criterion}>
+        <span>{item.criterion}</span><progress max="100" value={item.rating}/><strong>{item.points} pts</strong>
+        {item.evidence && <small>{item.evidence}</small>}</div>)}
+      <h3>Qualification reasoning</h3><p>{lead.rationale || 'AI qualification reasoning is not available.'}</p>
+      <h3>Contact information</h3><p><User size={15}/> {lead.contact?.name || 'Not available'}</p>
+      <p><Mail size={15}/> {lead.contact?.email || lead.sourceDetails?.email || 'Not available'}</p>
+      {lead.contactVerification?.emails?.map((item, index) => <p key={`${item.emailKey || item.email}-${index}`}><small>{item.email || 'Email withheld'}: {verificationLabel(item.status)}{item.provider && ` (${item.provider})`}</small>{item.reason && <><br/><small>{item.reason}</small></>}</p>)}
+      {lead.phones?.map((phone, index) => <p key={phone.key || index}><Phone size={15}/> {phone.number} · {phone.source}{phone.whatsappStatus && <><br/><small>{verificationLabel(phone.whatsappStatus, 'whatsapp')}{phone.whatsappProvider && ` (${phone.whatsappProvider})`}</small>{phone.whatsappCheckReason && <><br/><small>{/^busy$/i.test(phone.whatsappCheckReason.trim()) ? 'WhatsApp verification provider was busy. Try again later.' : phone.whatsappCheckReason.replace(/^BUSY\. /i, 'WhatsApp verification provider was busy. ')}</small></>}</>}</p>)}
+      <h3>Supporting evidence</h3><p><SafeLink url={lead.sourceUrl}>Original source</SafeLink></p>
+      <p><SafeLink url={lead.companyWebsite}>Company website</SafeLink></p>
+      {decisionError && <p role="alert">{decisionError}</p>}
+      {lead.decision === 'Pending' ? <div className="lq-row lead-details-dialog__actions">
+        <button className="lq-btn" disabled={actionsDisabled} onClick={onReject}>Reject lead</button>
+        <button className="lq-btn lq-primary" disabled={actionsDisabled || lead.status !== 'Qualified'} onClick={onApprove}>
+          <Check size={16}/> Approve lead & add to Lead Pipeline</button>
+      </div> : <p className="lq-notice" role="status">{lead.decision === 'Approved' ? 'Lead approved. Review it in Lead Pipeline.' : 'Lead rejected.'}</p>}
+    </div>
+  </dialog>;
+}

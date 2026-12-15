@@ -58,7 +58,8 @@ const aiRecommendationSchema = new Schema(
     overview: { type: Schema.Types.Mixed, required: true },
     sections: { type: [Schema.Types.Mixed], default: [] },
     modelId: { type: String, enum: ["fast", "detailed"], required: true },
-    provider: { type: String, enum: ["gemini", "rules"], required: true },
+    requestedModel: String,
+    provider: { type: String, enum: ["gemini", "openai-compatible", "rules"], required: true },
     providerModel: { type: String, required: true },
     fallbackReason: { type: String, enum: ["rate_limit", "overloaded", "timeout", "connection", "not_configured"] },
     recommendationStyle: {

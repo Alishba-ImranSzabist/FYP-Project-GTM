@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { geminiModelId } from "./geminiModels.validation.js";
+import { aiModelId } from "./geminiModels.validation.js";
 
 const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid MongoDB id.");
 
@@ -8,7 +8,7 @@ export const generateRecommendationSchema = z
     campaignId: objectId,
     previousRecommendationId: objectId.optional(),
     model: z.enum(["fast", "detailed"]).default("fast"),
-    geminiModel: z.union([z.literal("auto"), geminiModelId]).default("auto"),
+    geminiModel: z.union([z.literal("auto"), aiModelId]).default("auto"),
     recommendationStyle: z
       .enum(["conservative", "balanced", "creative"])
       .default("balanced"),

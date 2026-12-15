@@ -1,4 +1,4 @@
-import { Building2, Camera, Search, UserRound } from "lucide-react";
+﻿import { Building2, Camera, Search, UserRound } from "lucide-react";
 
 const states = {
   queued: ["Queued", "queued"],
@@ -34,16 +34,16 @@ function ApolloProgressCard({ progress, collecting = false }) {
     : progress.failed ? "partial" : "completed";
   return <OpportunityProgressCard name="Apollo" description="Contact enrichment" icon={UserRound}
     status={status} completed={progress?.completed ?? 0} total={progress?.total}
-    detail={progress ? `${progress.completed} of ${progress.total} lookups finished${progress.failed ? ` · ${progress.failed} failed` : ""}`
+    detail={progress ? `${progress.completed} of ${progress.total} lookups finished${progress.failed ? ` Â· ${progress.failed} failed` : ""}`
       : "Runs after you select opportunities for enrichment."} />;
 }
 
 export default function OpportunityProgress({ run, apolloProgress }) {
   const collecting = ["starting", "running"].includes(run?.status);
   const sources = [
-    { source: "web", name: "Apify Google Search", description: "Public service requests", icon: Search },
-    { source: "linkedin", name: "Apify LinkedIn", description: "Company prospects", icon: Building2 },
-    { source: "instagram", name: "Apify Instagram", description: "Public profiles and reels", icon: Camera },
+    { source: "web", name: "Google Search", description: "Public service requests", scraperLabel: "Google Search scraper", icon: Search },
+    { source: "linkedin", name: "Apify LinkedIn", description: "Company prospects", scraperLabel: "LinkedIn company-search scraper", icon: Building2 },
+    { source: "instagram", name: "Apify Instagram", description: "Public profiles and reels", scraperLabel: "Instagram public-profile scraper", icon: Camera },
   ].map((source) => ({
     ...source,
     status: "not-included",
@@ -63,19 +63,19 @@ export default function OpportunityProgress({ run, apolloProgress }) {
           <OpportunityProgressCard key={source} name={name} icon={icon} status={status}
             description={description}
             completed={status === "completed" ? 1 : 0}
-            detail={fallback ? `${found} results collected · Fallback actor` : `${found} results collected`} />
+            detail={fallback ? `${found} results collected Â· Fallback actor` : `${found} results collected`} />
         ))}
         <ApolloProgressCard progress={apolloProgress} collecting={collecting} />
       </div>
       <section className="opp-collection-progress" aria-labelledby="opp-collection-progress-title">
         <h3 id="opp-collection-progress-title">Collection progress</h3>
         <ul>
-          {sources.map(({ source, name, icon: Icon, status, found, actorId, fallback, message }) => (
+          {sources.map(({ source, name, scraperLabel, icon: Icon, status, found, fallback, message }) => (
             <li key={source}>
               <span className="opp-provider-icon"><Icon size={17} aria-hidden="true" /></span>
               <div><strong>{name}</strong>
-                {actorId && <small>{actorId.split("~")[0]}{fallback ? " · Fallback" : ""}</small>}
-                {message && <small>{message}</small>}
+                <small>{fallback ? `Fallback: ${scraperLabel}` : scraperLabel}</small>
+                {message && <small className="opp-source-message">{message}</small>}
               </div>
               <span>{found} found</span>
               <span className={`opp-state is-${states[status][1]}`}>{states[status][0]}</span>

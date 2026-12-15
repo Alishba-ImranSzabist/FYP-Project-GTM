@@ -6,6 +6,13 @@
   },
 });
 
+export const SUPPORTED_AI_MODELS = Object.freeze([
+  { id: "gemini-3.5-flash-lite", provider: "gemini", label: "Gemini 3.5 Flash Lite" },
+  { id: "qwen2.5-coder:14b", provider: "openai-compatible", label: "Qwen 2.5 Coder 14B" },
+  { id: "gemini-3.1-flash-lite", provider: "gemini", label: "Gemini 3.1 Flash Lite" },
+  { id: "qwen2.5-coder:7b", provider: "openai-compatible", label: "Qwen 2.5 Coder 7B" },
+]);
+
 export const RECOMMENDATION_STYLES = Object.freeze([
   "conservative",
   "balanced",

@@ -1,36 +1,47 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { opportunitiesService } from "../Services/opportunities.service";
+import useConfirmation from "../../../Shared_Components/useConfirmation";
 
 export default function OpportunitySavedHistory({
   onNewScan, onRemove, formatDate, api = opportunitiesService,
-  runLabel = "scan", itemLabel = "Opportunity",
+  runLabel = "scan", itemLabel = "Opportunity", viewKey: storageKey = "gtm:opportunity-history",
 }) {
-  const [page, setPage] = useState(1);
-  const [scanId, setScanId] = useState("");
+  const { confirm, confirmation } = useConfirmation();
+  const [savedView] = useState(() => {
+    try { return JSON.parse(window.localStorage.getItem(`${storageKey}:history-view`)) || {}; }
+    catch { return {}; }
+  });
+  const [page, setPage] = useState(() => Number.isInteger(savedView.page) && savedView.page > 0 ? savedView.page : 1);
+  const [scanId, setScanId] = useState(() => typeof savedView.scanId === "string" ? savedView.scanId : "");
   const [loaded, setLoaded] = useState(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [removing, setRemoving] = useState("");
   const [removeError, setRemoveError] = useState("");
-  const viewKey = scanId || page;
-  const view = loaded?.key === viewKey ? loaded.value : null;
+  const selectedViewKey = scanId || page;
+  const view = loaded?.key === selectedViewKey ? loaded.value : null;
+
+  useEffect(() => {
+    try { window.localStorage.setItem(`${storageKey}:history-view`, JSON.stringify({ page, scanId })); }
+    catch { /* Keep history usable if browser storage is unavailable. */ }
+  }, [storageKey, page, scanId]);
 
   useEffect(() => {
     let current = true;
     setError("");
     const request = scanId ? api.savedRun(scanId) : api.savedHistory(page);
-    request.then((value) => { if (current) setLoaded({ key: viewKey, value }); })
+    request.then((value) => { if (current) setLoaded({ key: selectedViewKey, value }); })
       .catch((failure) => { if (current) setError(failure.message); });
     return () => { current = false; };
-  }, [api, scanId, page, retry, viewKey]);
+  }, [api, scanId, page, retry, selectedViewKey]);
 
   const link = (url, label) => url && /^https?:\/\//i.test(url)
     ? <a className="opp-source-link" href={url} target="_blank" rel="noreferrer">{label} <ExternalLink size={12} /></a>
     : null;
 
   async function removeScan(scan) {
-    if (removing || !window.confirm(`Remove ${scan.service.name} from saved history? The original ${runLabel} and its contact details will still be available.`)) return;
+    if (removing) return;
     setRemoving(scan.id);
     setRemoveError("");
     try {
@@ -112,7 +123,11 @@ export default function OpportunitySavedHistory({
                 <div><h3>{scan.service.name}</h3><p>{formatDate(scan.createdAt)} · {scan.savedCount} saved {scan.savedCount === 1 ? "lead" : "leads"}</p></div>
                 <div className="opp-history-actions">
                   <button type="button" className="opp-btn opp-btn--outline" disabled={Boolean(removing)} onClick={() => setScanId(scan.id)}>View saved leads <ArrowRight size={16} /></button>
-                  <button type="button" className="opp-btn opp-btn--outline opp-history-delete" disabled={Boolean(removing)} onClick={() => removeScan(scan)}>
+                  <button type="button" className="opp-btn opp-btn--outline opp-history-delete" disabled={Boolean(removing)} onClick={() => confirm({
+                    title: `Remove ${scan.service.name} from saved history?`,
+                    message: `The original ${runLabel} and its contact details will still be available.`,
+                    action: 'Remove from history',
+                  }, () => removeScan(scan))}>
                     <Trash2 size={16} /> {removing === scan.id ? "Deleting…" : "Delete"}
                   </button>
                 </div>
@@ -125,6 +140,7 @@ export default function OpportunitySavedHistory({
           </div>}
         </>
       ) : <div className="opp-card opp-no-services"><Bookmark size={24} /><h3>No saved leads yet</h3><p>After a {runLabel}, select the leads you want to keep and choose Save selected leads.</p></div>}
+      {confirmation}
     </section>
   );
 }

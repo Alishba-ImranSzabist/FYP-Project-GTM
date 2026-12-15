@@ -12,8 +12,8 @@ export default function useRecommendationWorkflow() {
   const [campaigns, setCampaigns] = useState([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState("");
   const [model, setModel] = useState("fast");
-  const [geminiModel, setGeminiModel] = useState("auto");
-  const [geminiModels, setGeminiModels] = useState([]);
+  const [aiModel, setAiModel] = useState("auto");
+  const [aiModels, setAiModels] = useState([]);
   const [modelOptionsError, setModelOptionsError] = useState("");
   const [recommendationStyle, setRecommendationStyle] = useState(DEFAULT_RECOMMENDATION_STYLE);
   const [recommendation, setRecommendation] = useState(null);
@@ -64,7 +64,7 @@ export default function useRecommendationWorkflow() {
   useEffect(() => {
     let active = true;
     recommendationApiService.models()
-      .then((models) => { if (active) setGeminiModels(models); })
+      .then((models) => { if (active) setAiModels(models); })
       .catch(() => { if (active) setModelOptionsError("Model choices could not be loaded. Automatic is still available."); });
     return () => { active = false; };
   }, []);
@@ -86,7 +86,7 @@ export default function useRecommendationWorkflow() {
       setSelectedCampaignId(campaign.id);
     }
     setModel("fast");
-    setGeminiModel("auto");
+    setAiModel("auto");
     setRecommendationStyle(item.recommendationStyle || DEFAULT_RECOMMENDATION_STYLE);
     setRecommendation(item);
     setReviewStatus(item.reviewStatus || item.status);
@@ -128,7 +128,7 @@ export default function useRecommendationWorkflow() {
       const data = await recommendationApiService.generate({
         campaign: selectedCampaign,
         model,
-        geminiModel,
+        aiModel,
         recommendationStyle,
         previousRecommendationId: recommendation?.id,
       });
@@ -139,7 +139,7 @@ export default function useRecommendationWorkflow() {
       setRecommendation(data.recommendation);
       setReviewStatus(data.recommendation.reviewStatus || data.recommendation.status || "pending");
       if (data.recommendation.reused) {
-        setNotice("Gemini is still unavailable. Your existing plan and review status were kept.");
+        setNotice("AI providers are unavailable. Your existing plan and review status were kept.");
       }
       return true;
     } catch (err) {
@@ -153,7 +153,7 @@ export default function useRecommendationWorkflow() {
     } finally {
       if (requestId === latestGeneration.current) setGenerating(false);
     }
-  }, [geminiModel, model, recommendation?.id, recommendationStyle, selectedCampaign]);
+  }, [aiModel, model, recommendation?.id, recommendationStyle, selectedCampaign]);
 
   const saveDraft = useCallback(async () => {
     if (!recommendation?.id || reviewStatus === "approved" || reviewStatus === "draft") return false;
@@ -196,9 +196,9 @@ export default function useRecommendationWorkflow() {
     selectedCampaign,
     selectedCampaignId,
     model,
-    geminiModel,
-    geminiModels,
-    setGeminiModel,
+    aiModel,
+    aiModels,
+    setAiModel,
     modelOptionsError,
     recommendationStyle,
     recommendation,
