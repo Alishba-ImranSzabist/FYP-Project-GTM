@@ -1,0 +1,2 @@
+export const validPrompt = c => Boolean(c.systemPrompt.trim() && c.userPrompt.trim() && c.systemPrompt.length <= 4000 && c.userPrompt.length <= 4000);
+export const validRules = r => String(r.daily).trim() !== '' && String(r.regeneration).trim() !== '' && Number.isInteger(Number(r.daily)) && Number(r.daily) >= 1 && Number(r.daily) <= 10000 && Number.isInteger(Number(r.regeneration)) && Number(r.regeneration) >= 0 && Number(r.regeneration) <= 100;
