@@ -21,6 +21,15 @@ function readApolloOptions(key) {
   }
 }
 
+function readSavedView(key) {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(`${key}:view`));
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
 async function listActiveServices() {
   const firstPage = await serviceListingService.list({ page: 1, limit: 50 });
   const services = [...firstPage.services];
@@ -35,9 +44,10 @@ export default function useOpportunities(apolloSettingsKey) {
   const [searchParams, setSearchParams] = useSearchParams();
   const validStages = ["history", "setup", "scanning", "results"];
   const requestedStage = searchParams.get("stage");
-  const [stage, setStage] = useState(() => validStages.includes(requestedStage) ? requestedStage : "history");
+  const [savedView] = useState(() => readSavedView(apolloSettingsKey));
+  const [stage, setStage] = useState(() => validStages.includes(requestedStage) ? requestedStage : validStages.includes(savedView.stage) ? savedView.stage : "history");
   const [services, setServices] = useState([]);
-  const [serviceId, setServiceId] = useState(() => searchParams.get("serviceId") || "");
+  const [serviceId, setServiceId] = useState(() => searchParams.get("serviceId") || savedView.serviceId || "");
   const [maxRecords, setMaxRecords] = useState("50");
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -49,6 +59,11 @@ export default function useOpportunities(apolloSettingsKey) {
   const [apolloOptions, setApolloOptions] = useState(() => readApolloOptions(apolloSettingsKey));
   const hasApolloFields = apolloOptions.role || apolloOptions.email || apolloOptions.phone;
   useEffect(() => { setApolloOptions(readApolloOptions(apolloSettingsKey)); }, [apolloSettingsKey]);
+  useEffect(() => {
+    const saved = readSavedView(apolloSettingsKey);
+    if (!searchParams.has("stage") && validStages.includes(saved.stage)) setStage(saved.stage);
+    if (!searchParams.has("serviceId")) setServiceId(saved.serviceId || "");
+  }, [apolloSettingsKey]);
 
   function setApolloOption(option, enabled) {
     const next = { ...apolloOptions, [option]: enabled };
@@ -73,6 +88,13 @@ export default function useOpportunities(apolloSettingsKey) {
     else next.delete("serviceId");
     if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
   }, [stage, serviceId, searchParams, setSearchParams]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(`${apolloSettingsKey}:view`, JSON.stringify({ stage, serviceId }));
+    } catch {
+      // URL state remains available for this visit if browser storage is blocked.
+    }
+  }, [apolloSettingsKey, stage, serviceId]);
   const pendingContactIds = (run?.results || []).filter(hasPendingContact).map(({ id }) => id).join(",");
   const currentApolloRun = apolloRun?.runId === run?.id ? apolloRun : null;
   const waitingForApollo = currentApolloRun ? run.results.filter((item) =>
@@ -154,10 +176,6 @@ export default function useOpportunities(apolloSettingsKey) {
     });
     return () => { activeRequest = false; };
   }, [loading, serviceId]);
-
-  useEffect(() => {
-    if (stage === "scanning" && run && !isRunning(run)) setStage("results");
-  }, [stage, run?.id, run?.status]);
 
   useEffect(() => {
     if (!isRunning(run)) return undefined;

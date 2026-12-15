@@ -6,16 +6,16 @@
 export const AI_RECOMMENDATION_MODELS = Object.freeze([
   {
     id: "fast",
-    name: "Gemini Flash",
-    provider: "Google Gemini",
+    name: "AI recommendation model",
+    provider: "Selected provider · automatic failover enabled",
     label: "AI-powered recommendations",
-    description: "Generate a practical go-to-market plan using your campaign details and relevant published case studies.",
+    description: "Generate a practical go-to-market plan with one of the enabled AI models.",
     benefits: [
       "Uses your campaign information",
       "References relevant published case studies",
       "Returns structured recommendations for review",
     ],
-    typicalTime: "Usually under 25 seconds",
+    typicalTime: "Depends on the selected provider",
     speedScore: 5,
     detailScore: 4,
   },

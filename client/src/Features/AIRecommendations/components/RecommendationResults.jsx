@@ -31,11 +31,11 @@ const SECTION_ICONS = {
 };
 
 const FALLBACK_MESSAGES = {
-  rate_limit: "Gemini reached the shared project’s rate limit or quota.",
-  overloaded: "Gemini reported a temporary service issue.",
-  timeout: "Gemini took too long to respond.",
-  connection: "The server could not reach Gemini.",
-  not_configured: "Gemini needs to be configured by an administrator.",
+  rate_limit: "The AI provider reached its rate limit or quota.",
+  overloaded: "The AI provider reported a temporary service issue.",
+  timeout: "The AI provider took too long to respond.",
+  connection: "The server could not reach the AI provider.",
+  not_configured: "The AI provider needs to be configured by an administrator.",
 };
 
 const formatGeneratedAt = (value) => {
@@ -165,8 +165,8 @@ export default function RecommendationResults({
 
       {recommendation.mode === "fallback" && (
         <div className="air-preview-notice" role="status">
-          <strong>{FALLBACK_MESSAGES[recommendation.fallbackReason] || "Gemini was unavailable when this plan was generated."}</strong>{" "}
-          This plan uses your saved campaign details and planning rules. {recommendation.fallbackReason === "not_configured" ? "Regenerate after configuration is updated." : "Regenerate later for a Gemini recommendation."}
+          <strong>{FALLBACK_MESSAGES[recommendation.fallbackReason] || "The AI provider was unavailable when this plan was generated."}</strong>{" "}
+          This plan uses your saved campaign details and planning rules. {recommendation.fallbackReason === "not_configured" ? "Regenerate after configuration is updated." : "Regenerate later for an AI recommendation."}
         </div>
       )}
 
@@ -174,7 +174,7 @@ export default function RecommendationResults({
         <section className="pnl-card air-strategy">
           <div className="air-section-icon"><Lightbulb size={18} aria-hidden="true" /></div>
           <div>
-            <h2>{recommendation.assessment?.recommendation ? "Gemini recommendation" : "Recommended approach"}</h2>
+            <h2>{recommendation.assessment?.recommendation ? "AI recommendation" : "Recommended approach"}</h2>
             <p>{recommendation.assessment?.recommendation || recommendation.strategy}</p>
             {recommendation.assessment?.rationale && <p><strong>Why this fits</strong> {recommendation.assessment.rationale}</p>}
             {recommendation.assessment?.validation && <p><strong>How to test it</strong> {recommendation.assessment.validation}</p>}

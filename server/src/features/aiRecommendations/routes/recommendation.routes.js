@@ -16,10 +16,17 @@ import {
 const router = Router();
 
 const businessOnly = [protect, authorize(USER_ROLES.BUSINESS)];
+const businessOrServiceProvider = [protect, authorize(USER_ROLES.BUSINESS, USER_ROLES.SERVICE_PROVIDER)];
 
-router.get("/models", ...businessOnly, async (_req, res) => {
+router.get("/models", ...businessOrServiceProvider, async (_req, res) => {
   const models = getGeminiModels(await getOrCreateRecommendationConfig());
-  sendSuccess(res, models.filter(({ enabled }) => enabled).map(({ id }) => id));
+  sendSuccess(res, models.filter(({ enabled }) => enabled).map(({ id, provider }) => ({
+    id,
+    provider,
+    label: id === "qwen2.5-coder:14b" ? "Qwen 2.5 Coder 14B"
+      : id === "qwen2.5-coder:7b" ? "Qwen 2.5 Coder 7B"
+        : id === "gemini-3.1-flash-lite" ? "Gemini 3.1 Flash Lite" : "Gemini 3.5 Flash Lite",
+  })));
 });
 
 router.get(

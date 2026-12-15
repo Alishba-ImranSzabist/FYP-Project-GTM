@@ -7,8 +7,6 @@ export function hasMeaningfulText(value, minLetters = 2) {
   return !/^(?:asdf+|qwerty+|zxcv+|ty{2,})$/u.test(compact);
 }
 
-export const MIN_CAMPAIGN_DAYS = 30;
-
 let languageNames;
 const normalizeLanguage = (name) => name.trim().normalize("NFKC").toLowerCase();
 
@@ -31,12 +29,6 @@ export function validServiceLanguages(value) {
   }
   const entries = value.split(/[,،]/).map(normalizeLanguage);
   return entries.every((name) => languageNames.has(name)) && new Set(entries).size === entries.length;
-}
-
-export function minimumCampaignEndDate(startDate) {
-  const date = new Date(startDate + "T00:00:00.000Z");
-  date.setUTCDate(date.getUTCDate() + MIN_CAMPAIGN_DAYS);
-  return date.toISOString().slice(0, 10);
 }
 
 export function isPositiveServiceRate(value) {

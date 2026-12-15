@@ -68,7 +68,8 @@ function exportOpportunities(items) {
 export default function OpportunitiesPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const data = useOpportunities(`gtm:opportunity-apollo:${user?.id || user?._id || "session"}`);
+  const opportunitiesViewKey = `gtm:opportunity-apollo:${user?.id || user?._id || "session"}`;
+  const data = useOpportunities(opportunitiesViewKey);
   const config = PANEL_CONFIG[USER_ROLES.serviceProvider];
   const serviceDetails = data.run?.service || data.service;
   const exportableResults = data.selectedIds.length
@@ -113,6 +114,7 @@ export default function OpportunitiesPage() {
         {data.loading && <p className="opp-loading" role="status">Loading your active services and scraper settings…</p>}
 
         {data.stage === "history" && <OpportunitySavedHistory
+          viewKey={opportunitiesViewKey}
           onNewScan={() => data.setStage("setup")} formatDate={displayDate}
           onRemove={(updated) => data.setRun((current) => current?.id === updated.id ? updated : current)} />}
 

@@ -37,7 +37,7 @@ export default function ActiveModelSettings() {
 
   async function saveModels(event) {
     event.preventDefault();
-    const next = models.map(({ id, enabled }) => ({ id: id.trim(), enabled }));
+    const next = models.map(({ id, provider, enabled }) => ({ id, provider, enabled }));
     if (!next.some(({ enabled }) => enabled)) {
       setError("Enable at least one model.");
       return;
@@ -56,7 +56,7 @@ export default function ActiveModelSettings() {
       });
       setSettings(data);
       setModels(data.models);
-      setNotice("Gemini model settings saved.");
+      setNotice("AI model and fallback settings saved.");
     } catch (err) {
       setError(Object.values(err.fieldErrors ?? {})[0] || err.message);
     } finally {
@@ -68,14 +68,20 @@ export default function ActiveModelSettings() {
     <>
       {error && <FeedbackMessage type="error">{error}</FeedbackMessage>}
       {notice && <p role="status">{notice}</p>}
-      {(settings || error) && <ConfigPanel title="Gemini models" description="Automatic tries enabled models from top to bottom. Business users can also choose an enabled model directly.">
+      {(settings || error) && <ConfigPanel title="AI models and fallback order" description="This shared model list powers Business AI Recommendations and the Service Lead Qualification model setup. Enabled models appear in both; Business recommendations use this order for automatic fallback.">
         <form className="aimm-gemini-form" onSubmit={saveModels}>
           {models.map(({ id, enabled }, index) => (
             <div className="aimm-gemini-model-row" key={index}>
               <label className="field">
-                <span className="field__label">Model {index + 1}</span>
-                <input className="field__input" value={id} required maxLength={100} disabled={saving}
-                  onChange={(event) => editModels(models.map((model, i) => i === index ? { ...model, id: event.target.value } : model))} />
+                <span className="field__label">Fallback {index + 1}</span>
+                <select className="field__input" value={id} required disabled={saving}
+                  onChange={(event) => {
+                    const selected = settings.catalog.find((item) => item.id === event.target.value);
+                    editModels(models.map((model, i) => i === index ? { ...model, id: selected.id, provider: selected.provider } : model));
+                  }}>
+                  <option value="" disabled>Select a model</option>
+                  {settings?.catalog?.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </select>
               </label>
               <label>
                 <input type="checkbox" checked={enabled} disabled={saving}
@@ -92,8 +98,11 @@ export default function ActiveModelSettings() {
           ))}
           <div className="aimm-actions">
             <div>
-              <Button type="button" variant="outline" size="sm" disabled={saving || models.length >= 5 || !settings}
-                onClick={() => editModels([...models, { id: "", enabled: true }])}>Add model</Button>
+              <Button type="button" variant="outline" size="sm" disabled={saving || models.length >= settings?.catalog?.length || !settings}
+                onClick={() => {
+                  const unused = settings.catalog.find((item) => !models.some((model) => model.id === item.id));
+                  if (unused) editModels([...models, { id: unused.id, provider: unused.provider, enabled: true }]);
+                }}>Add model</Button>
               <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => {
                 setError("");
                 setNotice("");
@@ -106,12 +115,13 @@ export default function ActiveModelSettings() {
           </div>
         </form>
       </ConfigPanel>}
-      <ConfigPanel title="Active runtime" description="Credentials, output limits and timeout are configured on the server.">
+      <ConfigPanel title="Active runtime" description="Provider credentials, output limits and timeout are configured on the server.">
         {settings ? (
           <dl className="aimm-runtime-settings">
-            <div><dt>Gemini API key</dt><dd>{settings.credentialsConfigured ? "Configured on server" : "Missing"}</dd></div>
+            <div><dt>Gemini credentials</dt><dd>{settings.providerCredentials?.gemini ? "Configured on server" : "Missing"}</dd></div>
+            <div><dt>OpenAI-compatible API (Qwen)</dt><dd>{settings.providerCredentials?.["openai-compatible"] ? "Configured on server" : "Missing"}</dd></div>
             <div>
-              <dt>Primary Gemini model</dt>
+              <dt>Primary AI model</dt>
               <dd>{settings.model}</dd>
             </div>
             <div>

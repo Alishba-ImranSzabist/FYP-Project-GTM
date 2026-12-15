@@ -5,7 +5,7 @@ import app from "./app.js";
 
 async function start() {
   try {
-    await connectDB();
+    await connectDB({ waitForDns: env.nodeEnv === "development" });
   } catch (err) {
     console.error("MongoDB connection failed:", err.message);
     process.exit(1);

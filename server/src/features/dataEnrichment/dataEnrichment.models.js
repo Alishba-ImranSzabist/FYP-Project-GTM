@@ -6,6 +6,7 @@ const sourceRunSchema = new Schema({
   source: { type: String, required: true },
   limit: { type: Number, required: true },
   expectedRuns: { type: Number, required: true },
+  completedBeforeQueue: Number,
   runIds: [String],
   requests: { type: [Schema.Types.Mixed], default: undefined },
   retryAfter: Date,
@@ -38,6 +39,8 @@ const jobSchema = new Schema({
   hiddenFromSavedHistory: Boolean,
   queuedRequests: { type: [Schema.Types.Mixed], default: undefined },
   activeRequest: String,
+  cancellingAt: Date,
+  cancelCheckAt: Date,
   expiresAt: Date,
   attemptStartedAt: Date,
 }, { timestamps: true, collection: "DataCollectionJobs" });

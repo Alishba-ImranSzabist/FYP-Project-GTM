@@ -116,7 +116,7 @@ router.post("/runs/:id/enrich", validate(z.object({ id: objectId }), "params"),
 router.post("/runs/:id/email-lookup", validate(z.object({ id: objectId }), "params"),
   validate(z.object({
     leadId: z.string().min(1).max(4096),
-    mode: z.enum(["fullenrich", "guess", "poll", "poll-apollo"]),
+    mode: z.enum(["fullenrich", "fullenrich-email", "guess", "poll", "poll-apollo"]),
   }).strict()), asyncHandler(async (req, res) => {
     sendSuccess(res, await enrichBusinessEmail(req.user._id, req.params.id, req.body.leadId, req.body.mode));
   }));

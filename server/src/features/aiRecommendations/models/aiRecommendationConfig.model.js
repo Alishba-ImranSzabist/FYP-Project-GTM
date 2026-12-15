@@ -41,6 +41,14 @@ const configSchema = new Schema(
       }, { _id: false })],
       default: undefined,
     },
+    aiModels: {
+      type: [new Schema({
+        id: { type: String, required: true },
+        provider: { type: String, enum: ["gemini", "openai-compatible"], required: true },
+        enabled: { type: Boolean, required: true },
+      }, { _id: false })],
+      default: undefined,
+    },
     sections: {
       type: [sectionSchema],
       default: () => DEFAULT_RECOMMENDATION_SECTIONS.map((section) => ({ ...section })),

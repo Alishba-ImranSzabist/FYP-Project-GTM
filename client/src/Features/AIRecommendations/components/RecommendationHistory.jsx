@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Bookmark, Trash2 } from "lucide-react";
 import Button from "../../../Shared_Components/Button";
+import useConfirmation from "../../../Shared_Components/useConfirmation";
 import FormAlert from "../../Auth/components/FormAlert";
 import { campaignService } from "../../Campaigns/Services/campaign.service";
 import { recommendationApiService } from "../Services/recommendationApi.service.js";
 
 export default function RecommendationHistory({ onOpen }) {
+  const { confirm, confirmation } = useConfirmation();
   const [page, setPage] = useState(1);
   const [history, setHistory] = useState(null);
   const [error, setError] = useState("");
@@ -45,7 +47,7 @@ export default function RecommendationHistory({ onOpen }) {
   }
 
   async function remove(item) {
-    if (removing || !window.confirm(`Remove the recommendation for ${item.campaignName} from saved history?`)) return;
+    if (removing) return;
     setRemoving(item.id);
     setError("");
     try {
@@ -87,7 +89,11 @@ export default function RecommendationHistory({ onOpen }) {
           <Button variant="outline" size="sm" icon={Trash2} className="air-history__delete"
             disabled={Boolean(opening || removing)} loading={removing === item.id}
             aria-label={`Delete saved recommendation for ${item.campaignName}`}
-            onClick={() => remove(item)}>Delete</Button>
+            onClick={() => confirm({
+              title: 'Remove saved recommendation?',
+              message: `The recommendation for ${item.campaignName} will be removed from saved history.`,
+              action: 'Remove recommendation',
+            }, () => remove(item))}>Delete</Button>
         </article>
       ))}
       {history?.pages > 1 && (
@@ -97,6 +103,7 @@ export default function RecommendationHistory({ onOpen }) {
           <Button variant="outline" size="sm" disabled={page >= history.pages || Boolean(opening || removing)} onClick={() => load(page + 1)}>Next</Button>
         </nav>
       )}
+      {confirmation}
     </section>
   );
 }

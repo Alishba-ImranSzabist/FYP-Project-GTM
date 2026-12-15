@@ -4,15 +4,15 @@ import { env } from "./env.js";
 
 let connectionPromise;
 
-export function connectDB() {
-  connectionPromise ??= openConnection().catch((error) => {
+export function connectDB({ waitForDns = false } = {}) {
+  connectionPromise ??= openConnection(waitForDns).catch((error) => {
     connectionPromise = undefined;
     throw error;
   });
   return connectionPromise;
 }
 
-async function openConnection() {
+async function openConnection(waitForDns) {
   mongoose.set("strictQuery", true);
   const mongoUri = new URL(env.mongoUri);
   if (
@@ -28,9 +28,10 @@ async function openConnection() {
     } catch (error) {
       const temporaryDnsFailure = ["querySrv", "queryTxt"].includes(error.syscall) &&
         ["ECONNREFUSED", "ETIMEOUT", "ESERVFAIL"].includes(error.code);
-      if (!temporaryDnsFailure || attempt >= 3) throw error;
-      console.warn("MongoDB DNS lookup failed temporarily. Retrying connection.");
-      await delay(attempt * 1000);
+      if (!temporaryDnsFailure || (!waitForDns && attempt >= 3)) throw error;
+      const retrySeconds = Math.min(attempt, 15);
+      console.warn(`MongoDB DNS lookup failed (${error.code}). Retrying in ${retrySeconds}s.`);
+      await delay(retrySeconds * 1000);
     }
   }
   console.log(

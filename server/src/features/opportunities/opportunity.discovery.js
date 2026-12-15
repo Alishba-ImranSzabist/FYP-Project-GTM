@@ -300,7 +300,7 @@ export function canonicalPublicUrl(value) {
   }
 }
 
-function searchItems(rows) {
+export function searchItems(rows) {
   if (!Array.isArray(rows)) return [];
   return rows.flatMap((row) => {
     if (Array.isArray(row?.organicResults)) return row.organicResults;

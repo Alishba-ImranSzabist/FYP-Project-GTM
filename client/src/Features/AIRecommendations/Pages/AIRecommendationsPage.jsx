@@ -48,8 +48,8 @@ export default function AIRecommendationsPage() {
     ? ROUTES.campaignEdit.replace(":id", feature.selectedCampaign.id)
     : ROUTES.campaignNew;
   const modelSelector = (
-    <GeminiModelSelect models={feature.geminiModels} value={feature.geminiModel}
-      onChange={feature.setGeminiModel} disabled={feature.generating} />
+    <GeminiModelSelect models={feature.aiModels} value={feature.aiModel}
+      onChange={feature.setAiModel} disabled={feature.generating} />
   );
 
   return (
@@ -100,7 +100,7 @@ export default function AIRecommendationsPage() {
               <div className="pnl__head-text">
                 <span className="pnl__eyebrow">BUSINESS WORKSPACE · AI PLANNING</span>
                 <h1>AI Recommendations</h1>
-                <p>Choose a campaign and generate a practical go-to-market plan with Gemini.</p>
+                <p>Choose a campaign and generate a practical go-to-market plan with your selected AI model.</p>
               </div>
               <span className="air-preview-badge"><Sparkles size={14} /> AI-powered planning</span>
             </div>

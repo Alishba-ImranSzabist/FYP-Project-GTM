@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hasMeaningfulText, MIN_CAMPAIGN_DAYS, minimumCampaignEndDate } from "../../utils/wizardValidation.js";
+import { hasMeaningfulText } from "../../utils/wizardValidation.js";
 import {
   AUDIENCE_TYPES,
   CAMPAIGN_CHANNELS,
@@ -87,12 +87,6 @@ function checkCampaignRules(campaign, ctx) {
   }
 
   if (campaign.status !== CAMPAIGN_STATUS.ACTIVE) return;
-  if (campaign.startDate && campaign.endDate && isRealDate(campaign.startDate) && isRealDate(campaign.endDate) &&
-    campaign.endDate >= today && campaign.endDate > campaign.startDate &&
-    campaign.endDate < minimumCampaignEndDate(campaign.startDate)) {
-    fail("endDate", `Campaigns must run for at least ${MIN_CAMPAIGN_DAYS} days.`);
-  }
-
   if (!campaign.name || campaign.name.trim().length < 2) {
     fail("name", "Enter a campaign name (2+ characters).");
   }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { apifySources, buildActorInputs, buildFallbackInput, normalizeMapBusinesses, normalizeSourceBusinesses, startWithFallback } from "./apifySources.js";
+import { apifySources, businessActorIds, buildActorInputs, buildFallbackInput, deepmineInstagram, normalizeMapBusinesses, normalizeSourceBusinesses, startWithFallback } from "./apifySources.js";
+import { capacityRequests, planSourceRuns } from "./dataEnrichment.service.js";
 
 function safeUrl(value) {
   try {
@@ -11,6 +12,23 @@ function safeUrl(value) {
   }
 }
 
+test("recovers only searches rejected at startup from an older collection", () => {
+  const job = {
+    keywords: ["boutique hotel", "guest house"], location: "Lahore, Pakistan", maxRecords: 6,
+    sourceRuns: [
+      { source: "instagram", expectedRuns: 2, limit: 3,
+        runIds: ["already-started"],
+        requests: [{ input: buildActorInputs("instagram", [{ keywords: ["boutique hotel"], limit: 2 }], "Lahore, Pakistan")[0] }],
+        issues: ["Apify's concurrent run limit is reached."] },
+      { source: "web", expectedRuns: 1, limit: 3, issues: ["Apify's concurrent run limit is reached."] },
+    ],
+  };
+  const [blocked] = capacityRequests(job, "instagram");
+  assert.equal(capacityRequests(job, "instagram").length, 1);
+  assert.equal(blocked.input.search, "guest house Lahore, Pakistan");
+  assert.equal(capacityRequests({ ...job, queuedRequests: [{ source: "instagram", state: "completed" }] }, "web").length, 1);
+});
+
 test("builds Instagram profile discovery input with Apify's supported user search type", () => {
   const [input] = buildActorInputs("instagram", [{ keywords: ["event venue"], limit: 5 }], "Karachi, Pakistan");
 
@@ -20,6 +38,31 @@ test("builds Instagram profile discovery input with Apify's supported user searc
     search: "event venue Karachi, Pakistan",
     searchLimit: 5,
   });
+});
+
+test("shares the first audience terms across sources and searches enough candidates to filter", () => {
+  const terms = ["boutique hotel", "guest house", "serviced apartments", "linen washing"];
+  const plans = planSourceRuns(["maps", "linkedin", "instagram", "web"], terms, 12);
+  for (const plan of plans) {
+    assert.equal(plan.limit, 3);
+    assert.deepEqual(plan.terms, terms.slice(0, 3));
+  }
+  const [maps] = buildActorInputs("maps", [{ keywords: terms.slice(0, 3), limit: 1 }], "Gulberg, Lahore", { candidateSearch: true });
+  assert.equal(maps.maxCrawledPlacesPerSearch, 3);
+  assert.equal(maps.locationQuery, "Gulberg, Lahore, Pakistan");
+  const [linkedin] = buildActorInputs("linkedin", [{ keywords: ["boutique hotel"], limit: 1 }], "Gulberg, Lahore", { candidateSearch: true });
+  assert.equal(linkedin.maxItems, 3);
+  const [instagram] = buildActorInputs("instagram", [{ keywords: ["boutique hotel Lahore"], limit: 1 }], "Gulberg, Lahore", { candidateSearch: true });
+  assert.equal(instagram.search, "boutique hotel Lahore");
+});
+
+test("uses the Google Maps neighborhood field as evidence for an area match", () => {
+  const places = [
+    { title: "Local hotel", url: "https://maps.example/local", address: "Main Boulevard, Lahore", neighborhood: "Gulberg", countryCode: "PK" },
+    { title: "Hotel outside area", url: "https://maps.example/other", address: "Model Town, Lahore", countryCode: "PK" },
+  ];
+  const matches = normalizeMapBusinesses(places, 3, "Gulberg, Lahore", safeUrl);
+  assert.deepEqual(matches.map(({ name, locationMatch }) => [name, locationMatch]), [["Local hotel", "area"]]);
 });
 
 test("uses a configured fallback actor when the primary hits its concurrent run limit", async () => {
@@ -128,12 +171,26 @@ test("normalizes HarvestAPI LinkedIn company results", () => {
   assert.equal(lead.location, "Karachi, Pakistan");
 });
 
-test("passes compatible Instagram and Google Search fallback inputs through unchanged", () => {
-  const instagramInput = { resultsType: "details", searchType: "user", search: "bakery Karachi", searchLimit: 8 };
+test("uses Deepmine first for Business Instagram and sends one location-qualified search", () => {
+  const instagramInput = { resultsType: "details", searchType: "user", search: "bakery Clifton, Karachi, Pakistan", searchLimit: 8 };
   const webInput = { queries: "bakery Karachi", maxPagesPerQuery: 1, countryCode: "pk" };
 
-  assert.deepEqual(buildFallbackInput("deepmine~instagram-scraper", instagramInput), instagramInput);
+  assert.deepEqual(businessActorIds("instagram").slice(0, 2), [deepmineInstagram, apifySources.instagram.actorId]);
+  assert.equal(businessActorIds("instagram", { preferDeepmine: false })[0], apifySources.instagram.actorId);
+  assert.deepEqual(buildFallbackInput(deepmineInstagram, instagramInput), {
+    ...instagramInput, search: "bakery Clifton Karachi Pakistan", maxResults: 8,
+  });
   assert.deepEqual(buildFallbackInput("I692nrPiOzcDuLSAY", webInput), webInput);
+});
+
+test("accepts a local office from the Deepmine LinkedIn output", () => {
+  const [lead] = normalizeSourceBusinesses("linkedin", [{
+    name: "Example hotel", linkedinUrl: "https://www.linkedin.com/company/example-hotel/",
+    headquarters: "Dubai, UAE", headquartersCountry: "AE",
+    offices: [{ address: "Gulberg, Lahore", city: "Lahore", country: "PK" }],
+  }], 5, safeUrl, ["hotel"], "Gulberg, Lahore");
+  assert.equal(lead.location, "Gulberg, Lahore");
+  assert.equal(lead.locationMatch, "area");
 });
 
 test("keeps public phone, email, and website fields from Apify business records", () => {

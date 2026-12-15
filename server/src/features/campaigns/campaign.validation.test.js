@@ -127,16 +127,18 @@ describe("launch rules (status = active)", () => {
 
   test("same-day campaigns are rejected with the right message", () => {
     const date = addDays(today, 5);
-    const result = createCampaignSchema.safeParse({ ...full, startDate: date, endDate: date });
-    assert.equal(result.success, false);
-    assert.ok(result.error.issues.some((issue) => issue.path[0] === "endDate" && issue.message.includes("cannot be the same")));
+    for (const schema of [createCampaignSchema, updateCampaignSchema]) {
+      const result = schema.safeParse({ ...full, startDate: date, endDate: date });
+      assert.equal(result.success, false);
+      assert.ok(result.error.issues.some((issue) => issue.path[0] === "endDate" && issue.message.includes("cannot be the same")));
+    }
   });
 
-  test("launch requires 30 days and short draft schedules remain editable", () => {
-    for (const days of [1, 2, 29, 30, 31]) {
-      const dates = { startDate: today, endDate: addDays(today, days) };
-      assert.equal(createCampaignSchema.safeParse({ ...full, ...dates }).success, days >= 30);
-      assert.equal(updateCampaignSchema.safeParse({ ...full, ...dates }).success, days >= 30);
+  test("launch accepts the next calendar day and longer schedules", () => {
+    for (const offset of [1, 3, 4, 29, 30, 60]) {
+      const dates = { startDate: today, endDate: addDays(today, offset) };
+      assert.equal(createCampaignSchema.safeParse({ ...full, ...dates }).success, true);
+      assert.equal(updateCampaignSchema.safeParse({ ...full, ...dates }).success, true);
       assert.equal(createCampaignSchema.safeParse({ status: "draft", ...dates }).success, true);
     }
   });

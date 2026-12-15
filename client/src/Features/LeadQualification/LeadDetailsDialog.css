@@ -1,0 +1,87 @@
+dialog.lead-details-dialog {
+  --details-padding: clamp(16px, 4vw, 32px);
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(860px, calc(100% - 24px));
+  height: fit-content;
+  max-height: calc(100dvh - 24px);
+  box-sizing: border-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  background: var(--color-surface);
+  color: #171717;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 0.22);
+  font-size: 1rem;
+  line-height: 1.55;
+}
+
+.lead-details-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.lead-details-dialog::backdrop {
+  background: rgb(0 0 0 / 0.4);
+}
+
+.lead-details-dialog__header {
+  flex: none;
+  padding: 14px var(--details-padding);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.lead-details-dialog__body {
+  min-height: 0;
+  margin-block: 8px;
+  margin-inline-end: 8px;
+  padding: 0 calc(var(--details-padding) - 8px) calc(var(--details-padding) - 8px) var(--details-padding);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-primary) transparent;
+}
+
+.lead-details-dialog__body:focus-visible {
+  outline-offset: -3px;
+}
+
+.lead-details-dialog__header h2 {
+  margin: 0;
+  font-size: 1.375rem;
+}
+
+.lead-details-dialog h2,
+.lead-details-dialog h3 {
+  font-weight: 750;
+}
+
+.lead-details-dialog :is(p, small, a) {
+  color: inherit;
+}
+
+.lead-details-dialog a {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.lead-details-dialog small {
+  font-size: 0.9375rem;
+}
+
+.lead-details-dialog .lead-details-dialog__meter {
+  grid-template-columns: minmax(0, 1fr) minmax(56px, 1fr) auto;
+  font-size: 1rem;
+}
+
+.lead-details-dialog__meter small {
+  grid-column: 1 / -1;
+}
+
+.lead-details-dialog__actions {
+  margin-top: 20px;
+}

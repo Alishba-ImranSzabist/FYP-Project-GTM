@@ -1,7 +1,32 @@
-import { ContactCells } from '../../ServiceLeadQualification/components/ServiceLeadTable';
+import { scoreBand } from '../../LeadQualification/Services/qualificationPolicy';
 import { effectiveStage } from '../Services/matchedLeadsService';
 import MatchedLeadsStageSelect from './MatchedLeadsStageSelect';
-const columns = ['Opportunity','Company / Location','Website','Person / LinkedIn','Email','Office Phone / Mobile','Service','Score','Stage'];
-export default function MatchedLeadsTable({leads, edits, onStageChange}) {
-  return <div className="slq-scroll"><table className="ml-table"><thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead><tbody>{leads.map(lead => <tr key={lead.key}><ContactCells lead={lead}/><td>{lead.campaign}</td><td><span className="slq-score-pill" data-band={lead.score>=80?'high':lead.score>=50?'medium':'low'}>{lead.score}/100</span></td><td><MatchedLeadsStageSelect lead={lead} value={effectiveStage(lead, edits)} onChange={onStageChange}/></td></tr>)}</tbody></table>{!leads.length && <p className="slq-empty">No matching approved leads. Approve a qualified lead from Lead Qualification to add it here.</p>}</div>;
+
+export default function MatchedLeadsTable({ leads, edits, onStageChange, contextName, contextLabel, leadLabel, ContactCells,
+  disabled, selectable, selected, onSelect }) {
+  const columns = [leadLabel, 'Company / Location', 'Website', 'Person / LinkedIn', 'Email', 'Office Phone / Mobile', contextLabel, 'Match score', 'Stage'];
+  const selectedKeys = new Set(selected.map(lead => lead.key));
+  const allSelected = selectable.length > 0 && selected.length === selectable.length;
+  return <div className="slq-scroll">
+    <table className="ml-table">
+      <thead><tr>
+        <th scope="col"><input type="checkbox" aria-label="Select all visible leads" checked={allSelected}
+          disabled={disabled || !selectable.length} onChange={event => onSelect(selectable.map(lead => lead.key), event.target.checked)}/></th>
+        {columns.map(column => <th scope="col" key={column}>{column}</th>)}
+      </tr></thead>
+      <tbody>{leads.map(lead => <tr key={`${lead.runId}:${lead.key}`}>
+        <td>{lead.state !== 'Discarded' && <input type="checkbox" aria-label={`Select ${lead.name || 'lead'}`}
+          checked={selectedKeys.has(lead.key)} disabled={disabled}
+          onChange={event => onSelect([lead.key], event.target.checked)}/>}</td>
+        <ContactCells lead={lead}/>
+        <td>{contextName}</td>
+        <td><span className="slq-score-pill" data-band={scoreBand(lead.score)}>{lead.score}%</span></td>
+        <td>{lead.state === 'Saved'
+          ? <MatchedLeadsStageSelect lead={lead} value={effectiveStage(lead, edits)} onChange={onStageChange} disabled={disabled}/>
+          : (lead.state === 'Pending' ? 'Pending save' : 'Discarded')}
+          {lead.decidedAt && <small className="ml-decision-date">{new Date(lead.decidedAt).toLocaleDateString()}</small>}
+        </td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
 }

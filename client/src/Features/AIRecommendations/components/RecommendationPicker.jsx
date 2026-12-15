@@ -1,7 +1,7 @@
 import { useId, useRef } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
-export default function RecommendationPicker({ label, options, value, onChange, disabled }) {
+export default function RecommendationPicker({ label, options, value, onChange, disabled, insetScrollbar = false }) {
   const labelId = useId();
   const detailsRef = useRef(null);
   const triggerRef = useRef(null);
@@ -11,6 +11,27 @@ export default function RecommendationPicker({ label, options, value, onChange, 
     if (detailsRef.current) detailsRef.current.open = false;
     if (restoreFocus) triggerRef.current?.focus();
   }
+
+  const optionsList = (
+    <ul className="air-picker__options" aria-labelledby={labelId} tabIndex={insetScrollbar ? 0 : undefined}>
+      {options.map((option) => (
+        <li key={option.value}>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-current={value === option.value ? "true" : undefined}
+            onClick={() => {
+              onChange(option.value);
+              close(true);
+            }}
+          >
+            <span>{option.label}</span>
+            {value === option.value && <Check size={16} aria-hidden="true" />}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className="air-picker">
@@ -37,24 +58,7 @@ export default function RecommendationPicker({ label, options, value, onChange, 
           <span>{selected?.label || "Choose an option"}</span>
           <ChevronDown size={16} aria-hidden="true" />
         </summary>
-        <ul className="air-picker__options" aria-labelledby={labelId}>
-          {options.map((option) => (
-            <li key={option.value}>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-current={value === option.value ? "true" : undefined}
-                onClick={() => {
-                  onChange(option.value);
-                  close(true);
-                }}
-              >
-                <span>{option.label}</span>
-                {value === option.value && <Check size={16} aria-hidden="true" />}
-              </button>
-            </li>
-          ))}
-        </ul>
+        {insetScrollbar ? <div className="air-picker__options-frame">{optionsList}</div> : optionsList}
       </details>
     </div>
   );
