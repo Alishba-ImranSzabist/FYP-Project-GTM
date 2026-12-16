@@ -1,0 +1,17 @@
+/* Admin-only styles */
+.pc-page[data-promo-role='admin'] .pc-card {
+    min-width: 0;
+}
+
+.pc-page[data-promo-role='admin'] .pc-pre {
+    overflow-wrap: anywhere;
+}
+
+/* Move Prompt Configuration to the left */
+@media (min-width: 801px) {
+    .pc-page[data-promo-role='admin'] 
+    .pc-steps button:nth-of-type(2) {
+        position: relative;
+        left: -40px;
+    }
+}

@@ -1,0 +1,3 @@
+/* Shared layout and colors are provided by PromotionalContent.css. */
+.pc-page[data-promo-role='service_provider'] .pc-card { min-width: 0; }
+.pc-page[data-promo-role='service_provider'] .pc-field { overflow-wrap: anywhere; }

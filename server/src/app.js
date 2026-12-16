@@ -18,6 +18,7 @@ import aiRecommendationRoutes from "./features/aiRecommendations/routes/recommen
 import aiRecommendationAdminRoutes from "./features/aiRecommendations/routes/admin.routes.js";
 import { refreshCampaignExampleFile } from "./features/aiRecommendations/services/examples/campaignExampleFile.service.js";
 
+import dashboardRoutes from "./features/dashboard/dashboard.routes.js";
 const app = express();
 
 app.use(helmet());
@@ -61,6 +62,7 @@ app.use("/api/lead-qualification", leadQualificationRoutes);
 app.use("/api/service-listings", serviceListingRoutes);
 app.use("/api/profiles", profileRoutes);
 
+app.use("/api/dashboard", dashboardRoutes);
 app.use(notFound);
 app.use(errorHandler);
 

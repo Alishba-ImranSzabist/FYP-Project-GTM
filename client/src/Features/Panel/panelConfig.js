@@ -35,7 +35,7 @@ const business = {
     {
       section: "Create & Send",
       items: [
-        { label: "Promotional Post", icon: FileText },
+        { label: "Promotional Post", icon: FileText, to: ROUTES.promotionalContent },
         { label: "Outreach Review", icon: Send },
         { label: "Scheduling", icon: CalendarClock },
         { label: "Reply Inbox", icon: Inbox, badge: 4 },
@@ -84,6 +84,7 @@ const provider = {
         { label: "Opportunity Discovery", icon: Target, to: ROUTES.opportunities },
         { label: "Lead Qualification", icon: UserCheck, to: ROUTES.serviceLeadQualification },
         { label: "Matched Leads", icon: Users, to: ROUTES.matchedLeads },
+        { label: "Promotional Content", icon: FileText, to: ROUTES.servicePromotionalContent },
         { label: "Outreach Review", icon: Send },
         { label: "Reply Inbox", icon: Inbox, badge: 4 },
       ],
@@ -132,6 +133,7 @@ const admin = {
         { label: "Usage Analytics", icon: BarChart3 },
         { label: "AI Model Management", icon: Sparkles, to: ROUTES.aiModelManagement },
         { label: "Lead Qualification", icon: UserCheck, to: ROUTES.adminLeadQualification },
+        { label: "Promotional Content", icon: FileText, to: ROUTES.adminPromotionalContent },
       ],
     },
   ],

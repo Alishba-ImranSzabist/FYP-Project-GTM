@@ -1,4 +1,7 @@
-﻿import AdminLeadQualificationPage from "./Features/AdminLeadQualification/Pages/AdminLeadQualificationPage";
+﻿import BusinessPromotionalContentPage from "./Features/PromotionalContent/Pages/BusinessPromotionalContentPage";
+import ServicePromotionalContentPage from "./Features/ServicePromotionalContent/Pages/ServicePromotionalContentPage";
+import AdminPromotionalContentPage from "./Features/AdminPromotionalContent/Pages/AdminPromotionalContentPage";
+import AdminLeadQualificationPage from "./Features/AdminLeadQualification/Pages/AdminLeadQualificationPage";
 import ServiceLeadQualificationPage from "./Features/ServiceLeadQualification/Pages/ServiceLeadQualificationPage";
 import MatchedLeadsPage from "./Features/MatchedLeads/Pages/MatchedLeadsPage";
 import { useEffect } from "react";
@@ -101,6 +104,9 @@ export default function App() {
         <Route path={ROUTES.serviceNew} element={guard(<ServiceWizardPage />, [serviceProvider])} />
         <Route path={ROUTES.serviceEdit} element={guard(<ServiceWizardPage />, [serviceProvider])} />
 
+        <Route path={ROUTES.promotionalContent} element={guard(<BusinessPromotionalContentPage />, [business])} />
+        <Route path={ROUTES.servicePromotionalContent} element={guard(<ServicePromotionalContentPage />, [serviceProvider])} />
+        <Route path={ROUTES.adminPromotionalContent} element={guard(<AdminPromotionalContentPage />, [admin])} />
         <Route path="*" element={<Navigate to={ROUTES.home} replace />} />
       </Routes>
     </>

@@ -1,4 +1,7 @@
 ﻿export const ROUTES = Object.freeze({
+  promotionalContent: "/promotional-content",
+  servicePromotionalContent: "/service-promotional-content",
+  adminPromotionalContent: "/admin/promotional-content",
   home: "/",
   login: "/login",
   verifyLogin: "/verify-login",
