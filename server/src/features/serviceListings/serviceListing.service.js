@@ -1,6 +1,8 @@
 import { ApiError } from "../../utils/ApiError.js";
 import { SERVICE_LIMITS, SERVICE_STATUS } from "./serviceListing.constants.js";
 import { ServiceListing } from "./serviceListing.model.js";
+import { createWizardRecord } from "../../utils/createWizardRecord.js";
+import { OpportunityScan } from "../opportunities/opportunity.models.js";
 
 const COPYABLE_FIELDS = [
   "category", "customCategory", "description", "keywords", "targetMarket", "experience",
@@ -29,7 +31,13 @@ export async function listServices(userId, { page, limit }) {
     ServiceListing.find(filter).sort({ updatedAt: -1 }).skip((page - 1) * limit).limit(limit),
     ServiceListing.countDocuments(filter),
   ]);
-  return { services, total, page, pages: Math.ceil(total / limit) };
+  const matches = services.length ? await OpportunityScan.aggregate([
+    { $match: { userId, serviceId: { $in: services.map(service => service._id) }, status: { $in: ['completed', 'cancelled'] } } },
+    { $unwind: '$results' },
+    { $group: { _id: '$serviceId', savedMatches: { $sum: { $cond: [{ $eq: ['$results.saved', true] }, 1, 0] } }, newMatches: { $sum: { $cond: [{ $eq: ['$results.saved', true] }, 0, 1] } } } },
+  ]) : [];
+  const byService = new Map(matches.map(({ _id, ...stats }) => [String(_id), stats]));
+  return { services: services.map(service => ({ ...service.toJSON(), stats: byService.get(String(service._id)) || { newMatches: 0, savedMatches: 0 } })), total, page, pages: Math.ceil(total / limit) };
 }
 
 /** Most recently edited draft, belonging to this user only. */
@@ -43,8 +51,8 @@ export async function getService(userId, id) {
   return { service: await findOwned(userId, id) };
 }
 
-export async function createService(userId, data) {
-  return ServiceListing.create({ ...cleanChoices(data), userId });
+export async function createService(userId, { creationId, ...data }) {
+  return createWizardRecord(ServiceListing, userId, cleanChoices(data), creationId);
 }
 
 export async function updateService(userId, id, data) {
@@ -64,7 +72,7 @@ export async function updateService(userId, id, data) {
 export async function setServiceStatus(userId, id, status) {
   const service = await findOwned(userId, id);
   if (service.status === SERVICE_STATUS.DRAFT) {
-    throw ApiError.conflict("Finish this draft and use 'Save & find AI matches' first.");
+    throw ApiError.conflict("Finish this draft and enable matching first.");
   }
   service.status = status;
   return service.save();

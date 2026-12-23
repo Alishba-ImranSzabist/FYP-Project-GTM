@@ -61,3 +61,4 @@
 .slq-progress-track.is-complete>span{width:100%;animation:none}
 @keyframes slq-progress-sweep{from{transform:translateX(-100%)}to{transform:translateX(360%)}}
 @media(prefers-reduced-motion:reduce){.slq-progress-track>span{animation:none}}
+.slq-dashboard-back{font-size:.875rem;justify-self:start}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import AuthLayout from "../components/AuthLayout";
 import FormAlert from "../components/FormAlert";
@@ -7,6 +7,7 @@ import OtpInput from "../../../Shared_Components/OtpInput";
 import { ROUTES } from "../../../constants/routes";
 import useAuth from "../Hooks/useAuth";
 import { authService } from "../Services/auth.service";
+import { readReturnTo, rememberReturnTo, takeReturnTo } from "../Services/authFlowSession";
 
 const CORRECTION_URL = `${ROUTES.signup}?correct-email=1`;
 
@@ -15,6 +16,8 @@ export default function VerifyEmailPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const email = user?.email || "";
+  const returnTarget = useRef(null);
+  useEffect(() => rememberReturnTo(location.state?.from), [location.state]);
 
   const [code, setCode] = useState("");
   const [formError, setFormError] = useState("");
@@ -62,6 +65,7 @@ export default function VerifyEmailPage() {
 
   const handleVerify = async (event) => {
     event.preventDefault();
+    if (submitting || resending || checkingStatus) return;
     if (!/^\d{6}$/.test(code)) {
       setFormError("Enter the 6-digit code from your email.");
       return;
@@ -70,23 +74,28 @@ export default function VerifyEmailPage() {
     setFormError("");
     try {
       const data = await authService.verifyEmail({ email, code });
+      returnTarget.current = takeReturnTo();
       updateUser(data.user);
-      navigate(ROUTES.dashboard, { replace: true });
+      navigate(returnTarget.current, { replace: true });
     } catch (err) {
       setFormError(err.message || "Could not verify your email.");
+      if (err.status === 429) {
+        try { applyStatus(await authService.verificationStatus()); } catch { /* preserve the verification error */ }
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleResend = async () => {
-    if (checkingStatus || secondsRemaining > 0 || resending) return;
+    if (checkingStatus || secondsRemaining > 0 || resending || submitting) return;
     setResending(true);
     setFormError("");
     setNotice("");
     try {
       const status = await authService.resendVerification();
       applyStatus(status);
+      setCode("");
       setNotice("A new code was sent. Check your inbox and spam folder.");
     } catch (err) {
       setFormError(err.message || "Could not send another code.");
@@ -99,7 +108,7 @@ export default function VerifyEmailPage() {
 
   if (loading) return null;
   if (!user) return <Navigate to={ROUTES.login} replace />;
-  if (user.isEmailVerified) return <Navigate to={ROUTES.dashboard} replace />;
+  if (user.isEmailVerified) return <Navigate to={returnTarget.current || readReturnTo()} replace />;
 
   const initialDeliveryFailed = location.state?.deliveryFailed === true;
   const showDeliveryWarning = initialDeliveryFailed && !notice && !formError && !hasActiveCode;
@@ -110,9 +119,9 @@ export default function VerifyEmailPage() {
         <header className="auth-form__head">
           <span className="auth-form__eyebrow">Verify your email</span>
           <h1>Check your inbox</h1>
-          <p>
-            We sent a 6-digit code to <strong>{email}</strong>. Codes expire in 10 minutes.
-          </p>
+          <p>{checkingStatus ? <>Checking the verification code for <strong>{email}</strong>.</>
+            : hasActiveCode ? <>Enter the 6-digit code sent to <strong>{email}</strong>.</>
+              : <>Request a new verification code for <strong>{email}</strong>.</>}</p>
         </header>
 
         <FormAlert message={formError} />
@@ -127,7 +136,7 @@ export default function VerifyEmailPage() {
           autoFocus
         />
 
-        <Button type="submit" size="lg" fullWidth arrow loading={submitting}>
+        <Button type="submit" size="lg" fullWidth arrow loading={submitting} disabled={checkingStatus || resending}>
           Verify email
         </Button>
 
@@ -137,7 +146,7 @@ export default function VerifyEmailPage() {
             type="button"
             className="link"
             onClick={handleResend}
-            disabled={checkingStatus || resending || secondsRemaining > 0}
+            disabled={checkingStatus || resending || submitting || secondsRemaining > 0}
           >
             {checkingStatus ? "Checking..." : resending ? "Sending..." : secondsRemaining > 0
               ? `Resend in ${secondsRemaining}s` : "Resend code"}

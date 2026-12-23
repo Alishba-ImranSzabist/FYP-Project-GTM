@@ -19,6 +19,7 @@ export default function Button({
   arrow = false,
   icon: Icon,
   loading = false,
+  disabled = false,
   fullWidth = false,
   className = "",
   ...rest
@@ -46,7 +47,7 @@ export default function Button({
   if (to) return <Link to={to} className={classes} {...rest}>{content}</Link>;
   if (href) return <a href={href} className={classes} {...rest}>{content}</a>;
   return (
-    <button className={classes} disabled={loading || rest.disabled} {...rest}>
+    <button className={classes} {...rest} disabled={loading || disabled}>
       {content}
     </button>
   );

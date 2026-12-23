@@ -44,7 +44,7 @@ const dateOnly = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Enter a valid date.")
   .refine(isRealDate, "Enter a valid date.");
 
-function campaignToday(now = new Date()) {
+export function campaignToday(now = new Date()) {
   const pieces = new Intl.DateTimeFormat("en-GB", {
     timeZone: CAMPAIGN_TIME_ZONE,
     year: "numeric",
@@ -71,11 +71,11 @@ const isBlank = (value) =>
   value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0);
 
 /** Cross-field rules: run once the shape above is valid. */
-function checkCampaignRules(campaign, ctx) {
+function checkCampaignRules(campaign, ctx, allowExistingStart = false) {
   const fail = (field, message) => ctx.addIssue({ code: "custom", path: [field], message });
 
   const today = campaignToday();
-  if (campaign.startDate && campaign.startDate < today) {
+  if (campaign.startDate && campaign.startDate < today && !(allowExistingStart && campaign.status === CAMPAIGN_STATUS.ACTIVE)) {
     fail("startDate", "Start date cannot be in the past. Choose today or a future date.");
   }
   if (campaign.endDate && campaign.endDate < today) {
@@ -153,13 +153,13 @@ const campaignFields = z
  * Body of POST /api/campaigns and PATCH /api/campaigns/:id.
  * Status is required; drafts may have no name, active campaigns must have a valid name.
  */
-export const campaignSchema = campaignFields
+const campaignShape = campaignFields
   .partial()
-  .extend({ status: campaignFields.shape.status, name: campaignFields.shape.name.optional() })
-  .superRefine(checkCampaignRules);
+  .extend({ status: campaignFields.shape.status, name: campaignFields.shape.name.optional() });
+export const campaignSchema = campaignShape.superRefine(checkCampaignRules);
 
-export const createCampaignSchema = campaignSchema;
-export const updateCampaignSchema = campaignSchema;
+export const createCampaignSchema = campaignShape.extend({ creationId: z.string().regex(/^[a-f\d]{24}$/i).optional() }).superRefine(checkCampaignRules);
+export const updateCampaignSchema = campaignShape.superRefine((campaign, ctx) => checkCampaignRules(campaign, ctx, true));
 
 /** :id in the URL must look like a MongoDB ObjectId. */
 export const idParamsSchema = z.object({
@@ -171,4 +171,4 @@ export const listQuerySchema = z.object({
   status: z.enum(Object.values(CAMPAIGN_STATUS)).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-});
+}).strict();

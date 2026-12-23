@@ -12,7 +12,7 @@ export const AI_RECOMMENDATION_MODELS = Object.freeze([
     description: "Generate a practical go-to-market plan with one of the enabled AI models.",
     benefits: [
       "Uses your campaign information",
-      "References relevant published case studies",
+      "Uses available campaign reference examples",
       "Returns structured recommendations for review",
     ],
     typicalTime: "Depends on the selected provider",

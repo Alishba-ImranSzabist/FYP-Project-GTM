@@ -99,11 +99,11 @@ function checkServiceRules(service, ctx) {
 }
 
 // The UI always sends the entire wizard; optional fields can be absent from older callers.
-export const serviceListingSchema = serviceFields.partial()
-  .extend({ status: serviceFields.shape.status, name: serviceFields.shape.name.optional() })
-  .superRefine(checkServiceRules);
+const serviceShape = serviceFields.partial()
+  .extend({ status: serviceFields.shape.status, name: serviceFields.shape.name.optional() });
+export const serviceListingSchema = serviceShape.superRefine(checkServiceRules);
 
-export const createServiceSchema = serviceListingSchema;
+export const createServiceSchema = serviceShape.extend({ creationId: z.string().regex(/^[a-f\d]{24}$/i).optional() }).superRefine(checkServiceRules);
 export const updateServiceSchema = serviceListingSchema;
 
 export const statusBodySchema = z.object({
@@ -117,4 +117,4 @@ export const idParamsSchema = z.object({
 export const listQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-});
+}).strict();

@@ -35,6 +35,7 @@ const resultSchema = new mongoose.Schema({
   reason: { type: [String], default: [] },
   saved: { type: Boolean, default: false },
   contact: { type: mongoose.Schema.Types.Mixed, default: null },
+  contactLockUntil: Date,
 }, { _id: false });
 
 const actorAttemptSchema = new mongoose.Schema({
@@ -61,7 +62,7 @@ const opportunityScanSchema = new mongoose.Schema({
   scraperPlan: { type: [{ actorId: String, source: String, maxRecords: Number, _id: false }], default: undefined },
   status: {
     type: String,
-    enum: ["starting", "running", "completed", "failed"],
+    enum: ["starting", "running", "completed", "failed", "cancelled"],
     default: "starting",
     index: true,
   },
@@ -80,6 +81,7 @@ const opportunityScanSchema = new mongoose.Schema({
   },
   errorMessage: { type: String, default: "", maxlength: 500 },
   pollLockUntil: { type: Date, default: null },
+  cancellingAt: { type: Date, default: null },
   pollFailures: { type: Number, default: 0 },
 }, { timestamps: true, versionKey: false });
 

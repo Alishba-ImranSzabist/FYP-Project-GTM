@@ -26,6 +26,10 @@ export default function OtpInput({ label = "Verification code", value, onChange,
           aria-describedby={error || hint ? `${id}-msg` : undefined}
           value={value}
           onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          onPaste={(e) => {
+            e.preventDefault();
+            onChange(e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6));
+          }}
         />
       </div>
       {(error || hint) && (

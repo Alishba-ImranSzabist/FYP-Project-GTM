@@ -35,6 +35,7 @@ const jobSchema = new Schema({
   completedAt: Date,
   reviewRequired: Boolean,
   apolloPreview: { type: Schema.Types.Mixed },
+  apolloLockUntil: Date,
   emailEnrichmentRuns: { type: Schema.Types.Mixed },
   hiddenFromSavedHistory: Boolean,
   queuedRequests: { type: [Schema.Types.Mixed], default: undefined },

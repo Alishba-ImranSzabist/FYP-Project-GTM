@@ -16,6 +16,7 @@ import {
   validateStep,
 } from "../campaignForm";
 import { campaignService } from "../Services/campaign.service";
+import { preferLocalDraft, draftCreationId } from "../../../utils/wizardDraftRecovery";
 
 const LAST_STEP = STEPS.length - 1;
 const AUTOSAVE_DELAY_MS = 1000;
@@ -61,12 +62,16 @@ export default function useCampaignWizard(campaignId) {
   const [formError, setFormError] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [savedStatus, setSavedStatus] = useState("draft");
 
   const initialized = useRef(false);
   const dirty = useRef(false);
   const serverId = useRef(campaignId || null);
+  const creationId = useRef(null);
+  const serverUpdatedAt = useRef(null);
+  const existingStartDate = useRef('');
   const saveQueue = useRef(Promise.resolve());
   const lastSynced = useRef("");
   const autosaveTimer = useRef(null);
@@ -85,6 +90,9 @@ export default function useCampaignWizard(campaignId) {
     dirty.current = false;
     finalizing.current = false;
     serverId.current = campaignId || null;
+    creationId.current = null;
+    serverUpdatedAt.current = null;
+    existingStartDate.current = '';
     lastSynced.current = "";
     clearTimeout(autosaveTimer.current);
     setLoading(true);
@@ -93,6 +101,7 @@ export default function useCampaignWizard(campaignId) {
     async function load() {
       try {
         const cached = readCache(key);
+        creationId.current = cached?.creationId || draftCreationId();
         if (isEdit) {
           const { campaign } = await campaignService.get(campaignId);
           if (!alive) return;
@@ -101,13 +110,15 @@ export default function useCampaignWizard(campaignId) {
             return;
           }
           const serverValues = fromCampaign(campaign);
+          if (campaign.status === 'active') existingStartDate.current = serverValues.startDate;
           const serverStep = clampStep(campaign.wizardStep ?? 0);
+          serverUpdatedAt.current = campaign.updatedAt;
           lastSynced.current = snapshotOf(serverValues, serverStep);
           // An autosaved /new form may still have unsynced browser changes.
           const newCache = campaign.status === "draft" ? readCache(newKey) : null;
           const relevant = [cached, newCache?.serverId === campaignId ? newCache : null]
             .filter(Boolean).sort((a, b) => b.savedAt - a.savedAt)[0];
-          const newer = relevant && (relevant.legacy || relevant.savedAt > new Date(campaign.updatedAt || 0).getTime());
+          const newer = preferLocalDraft(relevant, campaign.updatedAt);
           const chosenValues = newer ? relevant.values : serverValues;
           const chosenStep = clampStep(newer ? relevant.stepIndex : serverStep);
           setValues(chosenValues);
@@ -116,6 +127,8 @@ export default function useCampaignWizard(campaignId) {
           statusRef.current = campaign.status;
           dirty.current = Boolean(newer && snapshotOf(chosenValues, chosenStep) !== lastSynced.current);
         } else {
+          setSavedStatus('draft');
+          statusRef.current = 'draft';
           // Refresh / return to the unfinished /new wizard: keep the latest work.
           if (cached) {
             if (cached.serverId) {
@@ -126,8 +139,9 @@ export default function useCampaignWizard(campaignId) {
                   serverId.current = cached.serverId;
                   const serverValues = fromCampaign(campaign);
                   const serverStep = clampStep(campaign.wizardStep ?? 0);
+                  serverUpdatedAt.current = campaign.updatedAt;
                   lastSynced.current = snapshotOf(serverValues, serverStep);
-                  const newer = cached.legacy || cached.savedAt > new Date(campaign.updatedAt || 0).getTime();
+                  const newer = preferLocalDraft(cached, campaign.updatedAt);
                   const chosenValues = newer ? cached.values : serverValues;
                   const chosenStep = clampStep(newer ? cached.stepIndex : serverStep);
                   setValues(chosenValues);
@@ -137,13 +151,16 @@ export default function useCampaignWizard(campaignId) {
                 }
                 // Draft became active or was deleted. Don't resurrect it.
                 clearCache(key);
+                creationId.current = draftCreationId();
               } catch (error) {
-                if (error.status === 404) clearCache(key);
+                if (!alive) return;
+                if (error.status === 404) { clearCache(key); creationId.current = draftCreationId(); }
                 else {
                   // Temporary network problem: the browser copy is still usable.
                   setValues(cached.values);
                   setStepIndex(clampStep(cached.stepIndex));
                   serverId.current = cached.serverId;
+                  serverUpdatedAt.current = cached.serverUpdatedAt;
                   dirty.current = true;
                   return;
                 }
@@ -168,14 +185,15 @@ export default function useCampaignWizard(campaignId) {
     }
     load();
     return () => { alive = false; clearTimeout(autosaveTimer.current); };
-  }, [campaignId, isEdit, key, newKey]);
+  }, [campaignId, isEdit, key, newKey, loadAttempt]);
 
   // Keep an up-to-date browser copy; never overwrite newer typing with an old server response.
   const cacheNow = (nextValues, nextStep) => {
     liveSnapshot.current = snapshotOf(nextValues, nextStep);
     writeCache(key, {
       values: nextValues, stepIndex: nextStep,
-      serverId: serverId.current, savedAt: Date.now(),
+      serverId: serverId.current, creationId: creationId.current, serverUpdatedAt: serverUpdatedAt.current,
+      pending: true, savedAt: Date.now(),
     });
   };
 
@@ -188,15 +206,16 @@ export default function useCampaignWizard(campaignId) {
       const payload = toPayload(draftValues, "draft", draftStep);
       const result = serverId.current
         ? await campaignService.update(serverId.current, payload)
-        : await campaignService.create(payload);
+        : await campaignService.create({ ...payload, creationId: creationId.current });
       serverId.current = result.campaign?.id || result.campaign?._id || serverId.current;
+      serverUpdatedAt.current = result.campaign.updatedAt;
       lastSynced.current = fingerprint;
       // Preserve current input and only attach the returned MongoDB document ID.
       const current = readCache(key);
-      if (current) {
+      if (current && (current.creationId === creationId.current || current.serverId === serverId.current)) {
         // Do not rewrite savedAt or the values: a newer keystroke may be pending.
         const { legacy: _oldFormat, ...data } = current;
-        writeCache(key, { ...data, serverId: serverId.current });
+        writeCache(key, { ...data, serverId: serverId.current, serverUpdatedAt: serverUpdatedAt.current, pending: snapshotOf(current.values, current.stepIndex) !== fingerprint });
       }
       // Old /new cache must not outrank newer edits made from the Edit URL.
       if (key !== newKey && readCache(newKey)?.serverId === serverId.current) {
@@ -260,7 +279,7 @@ export default function useCampaignWizard(campaignId) {
     setFormError("");
   };
   const goNext = () => {
-    const found = validateStep(STEPS[stepRef.current].id, valuesRef.current);
+    const found = validateStep(STEPS[stepRef.current].id, valuesRef.current, existingStartDate.current);
     if (Object.keys(found).length) {
       setErrors(found);
       setFormError("Please fix the highlighted fields.");
@@ -290,14 +309,15 @@ export default function useCampaignWizard(campaignId) {
     return enqueueDraft(current, step);
   };
 
-  const leave = async () => {
+  const leave = async (destination = ROUTES.campaigns) => {
     setSaving(true);
     const synced = await flushDraft();
     if (synced) {
       // /new should create a *new* campaign next time; the saved draft is under Edit.
       clearCache(key);
     }
-    navigate(ROUTES.campaigns, {
+    finalizing.current = true;
+    navigate(destination, {
       state: { syncWarning: !synced
         ? "Some changes have not reached the server yet. They remain saved in this browser; reconnect and reopen New campaign to recover them."
         : "" },
@@ -305,7 +325,8 @@ export default function useCampaignWizard(campaignId) {
   };
 
   const save = async (status) => {
-    const found = status === "active" ? validateLaunch(valuesRef.current) : validateDraft(valuesRef.current);
+    if (finalizing.current) return;
+    const found = status === "active" ? validateLaunch(valuesRef.current, existingStartDate.current) : validateDraft(valuesRef.current);
     if (Object.keys(found).length) {
       showErrors(found, "Please fix the highlighted fields.");
       return;
@@ -319,7 +340,7 @@ export default function useCampaignWizard(campaignId) {
       const payload = toPayload(valuesRef.current, status, stepRef.current);
       const result = serverId.current
         ? await campaignService.update(serverId.current, payload)
-        : await campaignService.create(payload);
+        : await campaignService.create({ ...payload, creationId: creationId.current });
       serverId.current = result.campaign?.id || result.campaign?._id || serverId.current;
       clearCache(key);
       if (readCache(newKey)?.serverId === serverId.current) clearCache(newKey);
@@ -339,8 +360,9 @@ export default function useCampaignWizard(campaignId) {
   return {
     step: STEPS[stepIndex], stepIndex, isLastStep: stepIndex === LAST_STEP,
     values,
-    errors: { ...errors, ...validateBudgetAndDates(values) },
-    formError, loading, loadError, saving, isEdit,
+    errors: { ...errors, ...validateBudgetAndDates(values, undefined, existingStartDate.current) },
+    existingStartDate: existingStartDate.current,
+    formError, loading, loadError, retryLoad: () => setLoadAttempt(attempt => attempt + 1), saving, isEdit,
     canSaveDraft: !editingActive,
     finishLabel: editingActive ? "Save changes" : "Launch campaign",
     setValue, handleChange, goNext, goBack, goTo, save, flushDraft, leave,

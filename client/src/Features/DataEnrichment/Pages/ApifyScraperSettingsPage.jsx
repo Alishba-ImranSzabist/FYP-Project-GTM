@@ -7,6 +7,7 @@ import PanelShell from "../../Panel/components/PanelShell";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import { dataEnrichmentService } from "../Services/dataEnrichment.service";
+import useScraperSettingsDraft from "../Hooks/useScraperSettingsDraft";
 import "../dataEnrichment.css";
 
 const sourceDetails = {
@@ -22,7 +23,7 @@ export default function ApifyScraperSettingsPage() {
   const { state } = useLocation();
   const config = PANEL_CONFIG[user?.role] || PANEL_CONFIG[USER_ROLES.business];
   const [sources, setSources] = useState(null);
-  const [settings, setSettings] = useState({});
+  const { settings, setSettings, loadSettings, markSaved } = useScraperSettingsDraft(`gtm:business-scrapers:${user?.id || user?._id}`);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +33,7 @@ export default function ApifyScraperSettingsPage() {
     dataEnrichmentService.sources()
       .then((result) => { if (!active) return;
         setSources(result.sources);
-        setSettings(Object.fromEntries(Object.entries(result.sources).map(([id, source], index) => [
+        loadSettings(Object.fromEntries(Object.entries(result.sources).map(([id, source], index) => [
           id, source.preferences ?? { name: source.name, enabled: true, order: index + 1, maxRecords: 1000 },
         ]))); })
       .catch((failure) => { if (active) setError(failure.message || "Could not load scraper settings."); });
@@ -51,6 +52,7 @@ export default function ApifyScraperSettingsPage() {
     setSaved(false);
     try {
       await dataEnrichmentService.saveSettings(settings);
+      markSaved(settings);
       setSaved(true);
     } catch (failure) {
       setError(failure.message);

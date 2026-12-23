@@ -122,6 +122,21 @@ test("enriches one email-capable Apollo candidate per business", async (t) => {
   assert.equal(contact.phone, "+1 555 0100");
 });
 
+test("reports exhausted Apollo credits separately from an invalid contact", async (t) => {
+  await setApiKeyForTest(t);
+  const request = async (url) => {
+    if (new URL(url).pathname.endsWith("/mixed_people/api_search")) return response({ people: [{ id: "candidate", has_email: true }] });
+    return { ok: false, status: 422, json: async () => ({ error_details: { code: "BILLING.LIMIT.CREDITS_EXHAUSTED" } }) };
+  };
+  const [contact] = await lookupApolloContacts(
+    [{ id: "lead-1", name: "Example Ltd", website: "https://example.com" }],
+    { role: true, email: true, phone: false, skip: true }, request,
+  );
+  assert.equal(contact.status, "unavailable");
+  assert.equal(contact.errorCode, "BILLING.LIMIT.CREDITS_EXHAUSTED");
+  assert.match(contact.message, /credits are exhausted/);
+});
+
 test("never returns an unverified email when no candidate has a verified one", async (t) => {
   await setApiKeyForTest(t);
   let searchCalls = 0;

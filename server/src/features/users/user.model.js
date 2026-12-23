@@ -16,6 +16,7 @@ const userSchema = new mongoose.Schema(
     avatar: { type: String, default: null }, // small image data URL of the profile photo (or null)
     role: { type: String, enum: Object.values(USER_ROLES), required: true },
     isEmailVerified: { type: Boolean, default: false }, // flips true after the OTP check
+    authVersion: { type: Number, default: 0, min: 0 },
     // Browsers/systems that already passed the emailed login code — next login from
     // these skips the extra step. Newest first, capped at MAX_TRUSTED_DEVICES.
     trustedDevices: {

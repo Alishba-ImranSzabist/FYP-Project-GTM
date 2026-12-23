@@ -804,13 +804,13 @@
   flex-wrap: wrap;
 }
 .prof__avatar--lg { width: 96px; height: 96px; font-size: var(--text-2xl); }
-.prof__id-text { display: grid; gap: 0.55rem; min-width: 0; flex: 1; }
+.prof__id-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.55rem; min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .prof__id-text h2 {
   font-size: var(--text-2xl);
   letter-spacing: var(--tracking-tight);
   color: var(--color-ink);
 }
-.prof__id-meta { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.prof__id-meta { display: flex; flex-wrap: wrap; gap: 0.45rem; min-width: 0; }
 .prof__chip {
   display: inline-flex;
   align-items: center;
@@ -825,7 +825,8 @@
   font-weight: var(--weight-semibold);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .prof__chip svg { flex: none; color: var(--color-primary); }
 .prof__chip--role {
@@ -1065,12 +1066,15 @@
   color: var(--color-primary-deep);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .chip__x {
   display: grid;
   place-items: center;
   width: 18px;
   height: 18px;
+  flex: none;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -1120,9 +1124,10 @@
 
 /* ---------- responsive ---------- */
 @media (max-width: 1020px) {
-  .prof__layout { grid-template-columns: 1fr; }
+  .prof__layout { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
+  .prof__id-text { flex: 1 1 12rem; }
   .prof__id-actions { margin-left: 0; width: 100%; }
   .prof__id-actions .btn { flex: 1; justify-content: center; }
   .prof__summary { grid-template-columns: 1fr; }

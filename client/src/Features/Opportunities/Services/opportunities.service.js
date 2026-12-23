@@ -1,41 +1,29 @@
-const API_URL = import.meta.env.VITE_API_URL || "/api";
+import { wizardRequest as request } from '../../../utils/wizardRequest';
 
-async function request(path, { method = "GET", body } = {}) {
-  let response;
-  try {
-    response = await fetch(`${API_URL}${path}`, {
-      method,
-      credentials: "include",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new Error("Cannot reach the server. Check your connection and try again.");
-  }
-
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(json.message || "Opportunity discovery request failed.");
-  return json.data;
-}
+const validRun = run => run && typeof run.id === 'string' && typeof run.serviceId === 'string' &&
+  ['starting', 'running', 'completed', 'failed', 'cancelled'].includes(run.status) && Array.isArray(run.results);
+const runResponse = data => validRun(data?.run);
+const latestResponse = data => data && (data.run === null || validRun(data.run));
+const contactResponse = data => Boolean(data?.result && typeof data.result.id === 'string');
 
 export const opportunitiesService = {
   async savedHistory(page) {
-    return request(`/opportunities/saved?page=${page}`);
+    return request(`/opportunities/saved?page=${page}`, { validate: data => data && Array.isArray(data.scans) && typeof data.hasMore === "boolean" });
   },
   async savedRun(runId) {
-    const data = await request(`/opportunities/saved/${encodeURIComponent(runId)}`);
+    const data = await request(`/opportunities/saved/${encodeURIComponent(runId)}`, { validate: runResponse });
     return data.run;
   },
   async removeSavedRun(runId) {
-    const data = await request(`/opportunities/saved/${encodeURIComponent(runId)}`, { method: "DELETE" });
+    const data = await request(`/opportunities/saved/${encodeURIComponent(runId)}`, { method: "DELETE", validate: runResponse });
     return data.run;
   },
   async list() {
-    const data = await request("/opportunities/runs/latest");
+    const data = await request("/opportunities/runs/latest", { validate: latestResponse, timeoutMs: 90000 });
     return data.run?.results || [];
   },
   async config() {
-    const data = await request("/opportunities/config");
+    const data = await request("/opportunities/config", { validate: data => data && Array.isArray(data.actors) && typeof data.apifyConfigured === "boolean" });
     return data;
   },
   async saveSettings(settings) {
@@ -43,34 +31,38 @@ export const opportunitiesService = {
   },
   async latest(serviceId) {
     const query = serviceId ? `?${new URLSearchParams({ serviceId })}` : "";
-    const data = await request(`/opportunities/runs/latest${query}`);
+    const data = await request(`/opportunities/runs/latest${query}`, { validate: latestResponse, timeoutMs: 90000 });
     return data.run;
   },
   async start(serviceId, maxRecords) {
-    const data = await request("/opportunities/runs", { method: "POST", body: { serviceId, maxRecords } });
+    const data = await request("/opportunities/runs", { method: "POST", body: { serviceId, maxRecords }, validate: runResponse, timeoutMs: 90000 });
     return data.run;
   },
   async getRun(runId) {
-    const data = await request(`/opportunities/runs/${encodeURIComponent(runId)}`);
+    const data = await request(`/opportunities/runs/${encodeURIComponent(runId)}`, { validate: runResponse, timeoutMs: 90000 });
+    return data.run;
+  },
+  async cancelRun(runId) {
+    const data = await request(`/opportunities/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", validate: runResponse, timeoutMs: 90000 });
     return data.run;
   },
   async setSaved(runId, resultId, saved) {
     return request(`/opportunities/runs/${encodeURIComponent(runId)}/results/${encodeURIComponent(resultId)}`, {
       method: "PATCH",
-      body: { saved },
+      body: { saved }, validate: runResponse,
     });
   },
   async saveSelected(runId, resultIds) {
     return request(`/opportunities/runs/${encodeURIComponent(runId)}/results`, {
       method: "PATCH",
-      body: { resultIds },
+      body: { resultIds }, validate: runResponse,
     });
   },
   async findContact(runId, resultId, identity, mode = "email", personName, apolloOptions) {
     const data = await request(
       `/opportunities/runs/${encodeURIComponent(runId)}/results/${encodeURIComponent(resultId)}/contact`,
       {
-        method: "POST",
+        method: "POST", validate: contactResponse, timeoutMs: 180000,
         body: identity || personName || apolloOptions || mode !== "email"
           ? { ...(identity && { identity }), ...(personName && { personName }), ...(apolloOptions && { apolloOptions }), mode }
           : undefined,

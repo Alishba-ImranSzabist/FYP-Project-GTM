@@ -5,6 +5,7 @@ import { opportunitiesService } from "../Services/opportunities.service";
 import { isApolloWaiting, savedApolloProgress } from "../apolloProgress";
 
 const isRunning = (run) => ["starting", "running"].includes(run?.status);
+const canReview = (run) => ["completed", "cancelled"].includes(run?.status);
 const hasPendingContact = (item) => [
   item.websiteLookup, item.contact?.emailLookup, item.contact?.mobileLookup,
 ].some((lookup) => lookup?.status === "pending");
@@ -48,9 +49,11 @@ export default function useOpportunities(apolloSettingsKey) {
   const [stage, setStage] = useState(() => validStages.includes(requestedStage) ? requestedStage : validStages.includes(savedView.stage) ? savedView.stage : "history");
   const [services, setServices] = useState([]);
   const [serviceId, setServiceId] = useState(() => searchParams.get("serviceId") || savedView.serviceId || "");
-  const [maxRecords, setMaxRecords] = useState("50");
+  const [maxRecords, setMaxRecords] = useState(() => typeof savedView.maxRecords === 'string' ? savedView.maxRecords : '50');
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loadingRun, setLoadingRun] = useState(false);
   const [starting, setStarting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -75,26 +78,28 @@ export default function useOpportunities(apolloSettingsKey) {
     }
   }
   const [run, setRun] = useState(null);
+  const [pausedProgress, setPausedProgress] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
   const latestRequest = useRef(0);
+  const startingRef = useRef(false);
 
   useEffect(() => {
     const next = new URLSearchParams(searchParams);
-    if (stage === "history") next.delete("stage");
-    else next.set("stage", stage);
+    next.set("stage", stage);
     if (serviceId) next.set("serviceId", serviceId);
     else next.delete("serviceId");
     if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
   }, [stage, serviceId, searchParams, setSearchParams]);
   useEffect(() => {
     try {
-      window.localStorage.setItem(`${apolloSettingsKey}:view`, JSON.stringify({ stage, serviceId }));
+      window.localStorage.setItem(`${apolloSettingsKey}:view`, JSON.stringify({ stage, serviceId, maxRecords }));
     } catch {
       // URL state remains available for this visit if browser storage is blocked.
     }
-  }, [apolloSettingsKey, stage, serviceId]);
+  }, [apolloSettingsKey, stage, serviceId, maxRecords]);
   const pendingContactIds = (run?.results || []).filter(hasPendingContact).map(({ id }) => id).join(",");
   const currentApolloRun = apolloRun?.runId === run?.id ? apolloRun : null;
   const waitingForApollo = currentApolloRun ? run.results.filter((item) =>
@@ -104,6 +109,12 @@ export default function useOpportunities(apolloSettingsKey) {
     total: currentApolloRun.ids.length,
     completed: Math.max(0, currentApolloRun.processed - waitingForApollo),
   } : savedApolloProgress(run?.results);
+  const stopping = cancelling || Boolean(run?.cancelling && isRunning(run));
+  const progressPaused = Boolean(pausedProgress?.run?.id === run?.id && pausedProgress && isRunning(run) && !stopping);
+
+  useEffect(() => {
+    setPausedProgress((snapshot) => snapshot?.run?.id !== run?.id || !isRunning(run) || stopping ? null : snapshot);
+  }, [run?.id, run?.status, stopping]);
 
   useEffect(() => {
     const runId = run?.id;
@@ -135,6 +146,8 @@ export default function useOpportunities(apolloSettingsKey) {
 
   useEffect(() => {
     let activeRequest = true;
+    setLoading(true);
+    setLoadFailed(false);
     async function loadWorkspace() {
       try {
         const [availableServices, scraperConfig] = await Promise.all([
@@ -146,17 +159,17 @@ export default function useOpportunities(apolloSettingsKey) {
         setConfig(scraperConfig);
         setServiceId((current) => current || availableServices[0]?.id || "");
       } catch (error) {
-        if (activeRequest) setNotice(error.message || "Could not load Opportunity Discovery.");
+        if (activeRequest) { setLoadFailed(true); setNotice(error.message || "Could not load Opportunity Discovery."); }
       } finally {
         if (activeRequest) setLoading(false);
       }
     }
     loadWorkspace();
     return () => { activeRequest = false; };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
-    if (loading || !serviceId) return undefined;
+    if (loading || loadFailed || !serviceId) return undefined;
     let activeRequest = true;
     const requestId = ++latestRequest.current;
     setLoadingRun(true);
@@ -165,20 +178,37 @@ export default function useOpportunities(apolloSettingsKey) {
     opportunitiesService.latest(serviceId).then((latestRun) => {
       if (!activeRequest || requestId !== latestRequest.current) return;
       setRun(latestRun);
+      if (latestRun?.id) {
+        try {
+          const review = JSON.parse(localStorage.getItem(`${apolloSettingsKey}:review`));
+          if (review?.runId === latestRun.id) {
+            setSearch(typeof review.search === 'string' ? review.search : '');
+            setSelectedIds(Array.isArray(review.selectedIds) ? review.selectedIds.filter(id => latestRun.results.some(item => item.id === id)) : []);
+          }
+        } catch { /* Current visit remains usable. */ }
+        if (isRunning(latestRun) && Number.isInteger(latestRun.maxRecords)) setMaxRecords(String(latestRun.maxRecords));
+      }
       if (latestRun?.errorMessage) setNotice(latestRun.errorMessage);
     }).catch((error) => {
       if (activeRequest && requestId === latestRequest.current) {
         setRun(null);
+        setLoadingRun(false);
+        setLoadFailed(true);
         setNotice(error.message || "Could not load the latest opportunity scan.");
       }
     }).finally(() => {
       if (activeRequest && requestId === latestRequest.current) setLoadingRun(false);
     });
     return () => { activeRequest = false; };
-  }, [loading, serviceId]);
+  }, [loading, loadFailed, serviceId, apolloSettingsKey]);
 
   useEffect(() => {
-    if (!isRunning(run)) return undefined;
+    if (loading || loadingRun || !run?.id) return;
+    try { localStorage.setItem(`${apolloSettingsKey}:review`, JSON.stringify({ runId: run.id, search, selectedIds })); } catch { /* Current visit remains usable. */ }
+  }, [apolloSettingsKey, loading, loadingRun, run?.id, search, selectedIds]);
+
+  useEffect(() => {
+    if (!isRunning(run) || cancelling) return undefined;
     let activeRequest = true;
     let timer;
     async function pollRun() {
@@ -188,11 +218,12 @@ export default function useOpportunities(apolloSettingsKey) {
         setRun(latestRun);
         if (latestRun.status === "failed") {
           setNotice(latestRun.errorMessage || "The opportunity scan failed.");
-          setStage((current) => current === "scanning" ? "results" : current);
         } else if (isRunning(latestRun)) {
-          timer = window.setTimeout(pollRun, 2000);
+          if (latestRun.cancelling) setNotice(latestRun.errorMessage || "Stopping the remaining searches.");
+          timer = window.setTimeout(pollRun, latestRun.cancelling && latestRun.errorMessage ? 8000 : 2000);
+        } else if (latestRun.status === "cancelled") {
+          setNotice(latestRun.errorMessage || "Scan cancelled. Collected opportunities are available for review.");
         } else {
-          setStage((current) => current === "scanning" ? "results" : current);
           setNotice(latestRun.errorMessage || "");
         }
       } catch (error) {
@@ -206,7 +237,7 @@ export default function useOpportunities(apolloSettingsKey) {
       activeRequest = false;
       window.clearTimeout(timer);
     };
-  }, [run?.id, run?.status]);
+  }, [run?.id, run?.status, cancelling]);
 
   const service = services.find((item) => item.id === serviceId) || null;
   const results = run?.results || [];
@@ -223,27 +254,68 @@ export default function useOpportunities(apolloSettingsKey) {
     });
   }, [results, search]);
 
-  const canStart = Boolean(service && config?.apifyConfigured && !loading && !loadingRun &&
+  const sourceCount = new Set((config?.actors || []).filter(({ preferences }) => preferences.enabled).map(({ source }) => source)).size;
+  const recordLimitError = !Number.isInteger(Number(maxRecords)) || Number(maxRecords) < 1 || Number(maxRecords) > (config?.maxResults || 1000)
+    ? `Enter a whole number from 1 to ${config?.maxResults || 1000}.`
+    : Number(maxRecords) < sourceCount ? 'Allow at least one record per enabled discovery source.' : '';
+  const canStart = Boolean(service && config?.apifyConfigured && !loading && !loadFailed && !loadingRun &&
     config.actors?.some(({ preferences }) => preferences.enabled) &&
-    !starting && !isRunning(run) && Number.isInteger(Number(maxRecords)) &&
-    Number(maxRecords) >= 1 && Number(maxRecords) <= (config?.maxResults || 1000));
+    !starting && !stopping && !isRunning(run) && !recordLimitError);
 
   const startScan = useCallback(async () => {
-    if (!canStart) return;
+    if (!canStart || startingRef.current) return;
+    startingRef.current = true;
     setStarting(true);
     setNotice("");
     setSelectedIds([]);
     try {
       const nextRun = await opportunitiesService.start(serviceId, Number(maxRecords));
       setRun(nextRun);
-      setStage(isRunning(nextRun) ? "scanning" : "results");
+      setStage('scanning');
       if (nextRun.errorMessage) setNotice(nextRun.errorMessage);
     } catch (error) {
+      try {
+        const recovered = await opportunitiesService.latest();
+        if (recovered && (isRunning(recovered) || (recovered.id !== run?.id && recovered.serviceId === serviceId))) {
+          setServiceId(recovered.serviceId);
+          setRun(recovered);
+          setStage('scanning');
+          setNotice('Opportunity scan recovered from the server.');
+          return;
+        }
+      } catch { /* Report original failure; do not start another scan automatically. */ }
       setNotice(error.message || "Could not start the opportunity scan.");
     } finally {
+      startingRef.current = false;
       setStarting(false);
     }
-  }, [canStart, serviceId, maxRecords]);
+  }, [canStart, serviceId, maxRecords, run?.id]);
+
+  async function cancelRun() {
+    if (!isRunning(run) || stopping || starting || loadingRun) return;
+    const runId = run.id;
+    const requestId = latestRequest.current;
+    setCancelling(true);
+    setPausedProgress(null);
+    setNotice("Stopping the remaining searches...");
+    try {
+      const next = await opportunitiesService.cancelRun(runId);
+      if (requestId !== latestRequest.current) return;
+      setRun((current) => current?.id === runId ? next : current);
+      setNotice(next.errorMessage || (next.cancelling ? "Stopping the remaining searches. Collected results will stay available."
+        : next.status === "cancelled" ? "Scan cancelled. Collected opportunities are available for review."
+        : "Scan finished."));
+    } catch (error) {
+      if (requestId === latestRequest.current) setNotice(error.message || "Could not cancel the scan. Please try again.");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  function toggleProgressUpdates() {
+    if (!isRunning(run) || stopping || loadingRun || starting) return;
+    setPausedProgress(progressPaused ? null : { run, apolloProgress });
+  }
 
   const selectService = useCallback((id) => {
     setServiceId(id);
@@ -272,7 +344,7 @@ export default function useOpportunities(apolloSettingsKey) {
   const clearSelection = useCallback(() => setSelectedIds([]), []);
 
   const lookupSelected = useCallback(async (mode) => {
-    if (!run?.id || !selectedIds.length || bulkLookup || run.status !== "completed" || (mode === "apollo" && !hasApolloFields)) return;
+    if (!run?.id || !selectedIds.length || bulkLookup || !canReview(run) || (mode === "apollo" && !hasApolloFields)) return;
     const selected = run.results.filter((item) => selectedIds.includes(item.id));
     const failures = [];
     let apolloFailures = 0;
@@ -295,6 +367,13 @@ export default function useOpportunities(apolloSettingsKey) {
           ...current,
           results: current.results.map((result) => result.id === updated.id ? updated : result),
         } : current);
+        if (mode === "apollo" && updated.contact?.errorCode === "BILLING.LIMIT.CREDITS_EXHAUSTED") {
+          setApolloRun(null);
+          setSelectedIds(selected.slice(index + 1).map(result => result.id));
+          setBulkLookup(null);
+          setNotice(updated.contact.message || "Apollo credits are exhausted for this billing cycle.");
+          return;
+        }
       } catch (error) {
         apolloFailures += 1;
         failures.push(`${item.name}: ${error.message || "lookup failed"}`);
@@ -314,7 +393,7 @@ export default function useOpportunities(apolloSettingsKey) {
   }, [run, selectedIds, bulkLookup, apolloOptions, hasApolloFields]);
 
   const saveSelected = useCallback(async () => {
-    if (!run?.id || !selectedIds.length || saving) return;
+    if (!run?.id || !selectedIds.length || saving || !canReview(run)) return;
     setSaving(true);
     setNotice("");
     try {
@@ -327,7 +406,7 @@ export default function useOpportunities(apolloSettingsKey) {
     } finally {
       setSaving(false);
     }
-  }, [run?.id, selectedIds, saving]);
+  }, [run?.id, run?.status, selectedIds, saving]);
 
   return {
     stage, setStage, services, serviceId, service, selectService, maxRecords, setMaxRecords,
@@ -335,5 +414,7 @@ export default function useOpportunities(apolloSettingsKey) {
     search, setSearch, selectedIds, notice, setNotice,
     canStart, startScan, newScan, toggleSelected, selectFiltered,
     clearSelection, lookupSelected, saveSelected,
+    stopping, progressPaused, cancelRun, toggleProgressUpdates, recordLimitError, loadFailed, retryLoad: () => setLoadAttempt(value => value + 1),
+    progressSnapshot: progressPaused ? pausedProgress : { run, apolloProgress },
   };
 }

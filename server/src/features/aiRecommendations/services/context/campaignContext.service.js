@@ -1,5 +1,7 @@
 import { BusinessProfile } from "../../../profiles/businessProfile.model.js";
 import { ApiError } from "../../../../utils/ApiError.js";
+import { hasMeaningfulText } from '../../../../utils/wizardValidation.js';
+import { campaignToday } from '../../../campaigns/campaign.validation.js';
 
 const REQUIRED_CAMPAIGN_FIELDS = [
   ["name", "Campaign name"],
@@ -9,20 +11,22 @@ const REQUIRED_CAMPAIGN_FIELDS = [
 ];
 
 export function assertCampaignReady(campaign) {
-  if (campaign.status === "completed") {
+  if (campaign.status === "completed" || (campaign.status === 'active' && campaign.endDate && new Date(campaign.endDate).toISOString().slice(0, 10) < campaignToday())) {
     throw ApiError.badRequest(
       "This campaign is completed. Duplicate it before generating new recommendations."
     );
   }
 
   const missing = REQUIRED_CAMPAIGN_FIELDS
-    .filter(([field]) => !String(campaign[field] ?? "").trim())
+    .filter(([field]) => ['name', 'productName'].includes(field)
+      ? !hasMeaningfulText(String(campaign[field] ?? ''), 2)
+      : !String(campaign[field] ?? '').trim())
     .map(([, label]) => label);
 
-  if (!Array.isArray(campaign.targetLocations) || campaign.targetLocations.length === 0) {
+  if (!Array.isArray(campaign.targetLocations) || !campaign.targetLocations.length || campaign.targetLocations.some(item => typeof item !== 'string' || !hasMeaningfulText(item))) {
     missing.push("At least one target location");
   }
-  if (!Array.isArray(campaign.keywords) || campaign.keywords.length === 0) {
+  if (!Array.isArray(campaign.keywords) || !campaign.keywords.length || campaign.keywords.some(item => typeof item !== 'string' || !hasMeaningfulText(item))) {
     missing.push("At least one campaign keyword");
   }
 

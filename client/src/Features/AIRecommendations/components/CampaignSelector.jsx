@@ -11,7 +11,7 @@ const statusLabel = (status) => {
   return "Draft";
 };
 
-export default function CampaignSelector({ campaigns, campaign, onChange }) {
+export default function CampaignSelector({ campaigns, campaign, onChange, disabled = false }) {
   if (!campaign) return null;
 
   const locationText = campaign.targetLocations?.length
@@ -43,6 +43,7 @@ export default function CampaignSelector({ campaigns, campaign, onChange }) {
         label="Your campaigns"
         value={campaign.id}
         onChange={onChange}
+        disabled={disabled}
         options={campaigns.map((item) => ({
           value: item.id,
           label: `${item.name} \u00b7 ${statusLabel(item.status)}`,

@@ -11,10 +11,11 @@ const schema = new Schema({
   providerStatus: Number,
   errorStatus: Number,
   modelFailures: {
-    type: [new Schema({ model: String, reason: String, status: Number, durationMs: Number, part: Number }, { _id: false })],
+    type: [new Schema({ model: String, reason: String, status: Number, durationMs: Number, part: Number, totalTokens: Number }, { _id: false })],
     default: undefined,
   },
-  outcome: { type: String, enum: ["gemini", "openai-compatible", "fallback", "reused", "failed"], required: true },
+  outcome: { type: String, enum: ["running", "gemini", "openai-compatible", "fallback", "reused", "failed"], required: true },
+  errorMessage: String,
   recommendationId: Schema.Types.ObjectId,
   totalTokens: Number,
   durationMs: Number,

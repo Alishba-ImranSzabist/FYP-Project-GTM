@@ -20,6 +20,10 @@ function readApolloOptions(settingsKey) {
   }
 }
 
+function readReviewSettings(key) {
+  try { return JSON.parse(localStorage.getItem(`${key}:review`)) || {}; } catch { return {}; }
+}
+
 export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   const [searchParams, setSearchParams] = useSearchParams();
   const recommendationId = searchParams.get("recommendationId");
@@ -37,6 +41,8 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   const [sourceFilter, setSourceFilter] = useState("");
   const [maxRecords, setMaxRecords] = useState("10");
   const [loading, setLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [criteriaSource, setCriteriaSource] = useState("");
   const [starting, setStarting] = useState(false);
   const [apolloOptions, setApolloOptionsState] = useState(() => readApolloOptions(apolloSettingsKey));
@@ -103,7 +109,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
     : validAudienceDescription(audience) ? "" : "Describe the audience using words and remove stray symbols.";
   const limitError = !Number.isInteger(limit) || limit < 1 || limit > 1000 ? "Enter a whole number from 1 to 1,000."
     : limit < sources.length ? "Allow at least one record per selected source." : "";
-  const canStart = !loading && !collecting && campaigns.some(({ id }) => id === campaignId) &&
+  const canStart = !loading && !loadFailed && !collecting && providers?.apifyConfigured !== false && campaigns.some(({ id }) => id === campaignId) &&
     sources.length > 0 && !keywordError && !limitError && !locationError && !audienceError;
 
   function applyRecommendation(campaign, recommendation) {
@@ -120,6 +126,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setLoadFailed(false);
     async function load() {
       const [campaignResult, runResult, recommendationResult] = await Promise.allSettled([
         recommendationApiService.collectionCampaigns(),
@@ -127,13 +134,19 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
         recommendationId ? recommendationApiService.get(recommendationId) : null,
       ]);
       if (!active) return;
-      const availableCampaigns = campaignResult.status === "fulfilled" ? campaignResult.value.campaigns : [];
+      const availableCampaigns = campaignResult.status === "fulfilled" && Array.isArray(campaignResult.value?.campaigns) ? campaignResult.value.campaigns : [];
       setCampaigns(availableCampaigns);
       if (runResult.status === "fulfilled" && runResult.value.job) {
         const { job: latest, leads: records } = runResult.value;
         setSources((latest.sources ?? [latest.source ?? "maps"]).filter((source) => supportedSources.has(source)));
         setJob(latest);
         setLeads(records);
+        const review = readReviewSettings(apolloSettingsKey);
+        if (review.jobId === latest.id) {
+          setQuery(typeof review.query === 'string' ? review.query : '');
+          setSourceFilter(supportedSources.has(review.sourceFilter) ? review.sourceFilter : '');
+          setSelected(Array.isArray(review.selected) ? review.selected.filter(id => records.some(row => row.id === id)) : []);
+        }
         if (isActive(latest)) {
           setCampaignId(latest.campaignId);
           setKeywordText((latest.keywords ?? [latest.keyword].filter(Boolean)).join("\n"));
@@ -146,7 +159,9 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
         }
         if (latest.errorMessage) setNotice(latest.errorMessage);
       }
-      if (restoredSetup && (!restoredSetup.campaignId || availableCampaigns.some(({ id }) => id === restoredSetup.campaignId))) {
+      if (restoredSetup && typeof restoredSetup.keywordText === 'string' && typeof restoredSetup.location === 'string' &&
+          typeof restoredSetup.audienceDescription === 'string' && Array.isArray(restoredSetup.sources) &&
+          (!restoredSetup.campaignId || availableCampaigns.some(({ id }) => id === restoredSetup.campaignId))) {
         setCampaignId(restoredSetup.campaignId);
         setKeywordText(restoredSetup.keywordText);
         setLocation(restoredSetup.location);
@@ -168,14 +183,22 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
         }
       }
       const failure = [campaignResult, runResult].find(({ status }) => status === "rejected");
-      if (failure) setNotice(failure.reason.message || "Could not load your collection workspace.");
+      if (failure || (campaignResult.status === 'fulfilled' && !Array.isArray(campaignResult.value?.campaigns))) {
+        setLoadFailed(true);
+        setNotice(failure?.reason?.message || 'Could not load your collection workspace. Please retry.');
+      }
       setLoading(false);
     }
     load();
     return () => {
       active = false;
     };
-  }, [recommendationId, restoredSetup]);
+  }, [recommendationId, restoredSetup, apolloSettingsKey, loadAttempt]);
+
+  useEffect(() => {
+    if (loading || !jobId) return;
+    try { localStorage.setItem(`${apolloSettingsKey}:review`, JSON.stringify({ jobId, query, sourceFilter, selected })); } catch { /* Current visit still works. */ }
+  }, [apolloSettingsKey, jobId, loading, query, sourceFilter, selected]);
 
   useEffect(() => {
     if (!isActive(job)) setPausedProgress(null);
@@ -244,6 +267,18 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
         setSearchParams(nextParams, { replace: true });
       }
     } catch (error) {
+      // The request may have reached the server even when its response was lost.
+      try {
+        const recovered = await dataEnrichmentService.latestRun();
+        if (recovered.job && (isActive(recovered.job) || (recovered.job.id !== job?.id && recovered.job.campaignId === campaignId))) {
+          setJob(recovered.job);
+          setLeads(recovered.leads);
+          setCampaignId(recovered.job.campaignId);
+          setStep(1);
+          setNotice('Collection recovered from the server.');
+          return;
+        }
+      } catch { /* Report the original failure; do not start another paid request. */ }
       setStep(0);
       setNotice(error.message || "Could not start collection.");
     } finally {
@@ -280,6 +315,11 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
         const result = await dataEnrichmentService.enrich(job.id, batchIds, { ...options, ...(mobile && { mobile }) });
         setLeads(result.leads);
         setActiveLead((lead) => result.leads.find((item) => item.id === lead?.id) ?? null);
+        const exhausted = result.leads.find(lead => batchIds.includes(lead.id) && lead.apollo?.errorCode === "BILLING.LIMIT.CREDITS_EXHAUSTED");
+        if (exhausted) {
+          setNotice(exhausted.apollo.message);
+          return;
+        }
       }
       setNotice("Apollo lookup finished. Review each contact status.");
     } catch (error) {
@@ -400,6 +440,7 @@ export default function useDataEnrichment(apolloSettingsKey, restoredSetup) {
     progressSnapshot: progressPaused ? pausedProgress : { job, leads },
     toggleProgressUpdates: () => setPausedProgress(progressPaused ? null : { job, leads }),
     step, setStep, campaigns, campaignId, selectCampaign, keywordText, setKeywordText, keywords, keywordError, starting,
+    loadFailed, retryLoad: () => setLoadAttempt(attempt => attempt + 1),
     location, setLocation, sources, setSources, toggleSource, sourceFilter, filterBySource, maxRecords, setMaxRecords, limitError, locationError, audienceError, loading, criteriaSource, collecting, canStart,
     job, query, setQuery, selected, setSelected, notice, setNotice, activeLead, setActiveLead,
     leads, filteredLeads, toggleLead, startCollection, providers, providerStatusFailed, apolloOptions, setApolloOptions, enriching, enrichResults, lookupEmail, saving, saveResults, retrying, retrySource,

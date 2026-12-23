@@ -28,28 +28,23 @@ const safeEqual = (a, b) => {
  */
 export async function issueOtp(email, purpose) {
   const now = Date.now();
-  const existing = await Otp.findOne({ email, purpose }).select("+codeHash");
-
-  if (existing?.lastSentAt) {
-    const waitMs = env.otp.cooldownSeconds * 1000 - (now - existing.lastSentAt.getTime());
-    if (waitMs > 0) {
-      throw ApiError.tooManyRequests(
-        `Please wait ${Math.ceil(waitMs / 1000)} seconds before requesting a new code.`,
-      );
-    }
-  }
-
   const code = generateCode();
-  const otp = await Otp.findOneAndUpdate(
-    { email, purpose },
-    {
-      codeHash: hashCode(code, email, purpose),
-      attempts: 0,
-      expiresAt: new Date(now + env.otp.ttlMinutes * 60 * 1000),
-      lastSentAt: new Date(now),
-    },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
-  );
+  const codeHash = hashCode(code, email, purpose);
+  let otp;
+  try {
+    // The unique email/purpose index makes concurrent requests during cooldown fail atomically.
+    otp = await Otp.findOneAndUpdate({ email, purpose,
+      lastSentAt: { $lte: new Date(now - env.otp.cooldownSeconds * 1000) },
+    }, { $set: { codeHash, attempts: 0, expiresAt: new Date(now + env.otp.ttlMinutes * 60 * 1000), lastSentAt: new Date(now) } },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const existing = await Otp.findOne({ email, purpose }).select("lastSentAt");
+    const seconds = Math.max(1, Math.ceil((new Date(existing?.lastSentAt ?? now).getTime() + env.otp.cooldownSeconds * 1000 - now) / 1000));
+    const cooldown = ApiError.tooManyRequests(`Please wait ${seconds} seconds before requesting a new code.`);
+    cooldown.retryAfter = seconds;
+    throw cooldown;
+  }
 
   const { subject, text, html } = otpEmail({ code, ttlMinutes: env.otp.ttlMinutes, purpose });
   try {
@@ -57,7 +52,7 @@ export async function issueOtp(email, purpose) {
   } catch (err) {
     // Email failed (SMTP down, bad key…): drop the code we just saved so the
     // cooldown doesn't block an immediate retry, then surface a clean error.
-    await Otp.deleteOne({ _id: otp._id });
+    await Otp.deleteOne({ _id: otp._id, codeHash });
     console.error("OTP email failed:", err.message);
     throw ApiError.internal("We couldn't send the email right now. Please try again.");
   }
@@ -68,7 +63,7 @@ export async function issueOtp(email, purpose) {
 /**
  * Verifies a submitted code for email + purpose.
  * Throws a generic "invalid or expired" error on any failure (never says which part was wrong).
- * After maxAttempts wrong guesses the code is destroyed and a new one must be requested.
+ * After maxAttempts wrong guesses the code is locked and a new one must be requested.
  * On success the code is deleted so it can't be reused.
  */
 export async function verifyOtp(email, purpose, code) {
@@ -76,24 +71,23 @@ export async function verifyOtp(email, purpose, code) {
   if (!otp) throw ApiError.badRequest("Invalid or expired code.");
 
   if (otp.expiresAt.getTime() <= Date.now()) {
-    await Otp.deleteOne({ _id: otp._id });
+    await Otp.deleteOne({ _id: otp._id, codeHash: otp.codeHash, expiresAt: { $lte: new Date() } });
     throw ApiError.badRequest("Invalid or expired code.");
   }
 
   if (otp.attempts >= env.otp.maxAttempts) {
-    await Otp.deleteOne({ _id: otp._id });
     throw ApiError.tooManyRequests("Too many incorrect attempts. Please request a new code.");
   }
 
+  const activeCode = { _id: otp._id, codeHash: otp.codeHash, expiresAt: { $gt: new Date() }, attempts: { $lt: env.otp.maxAttempts } };
   if (!safeEqual(otp.codeHash, hashCode(code, email, purpose))) {
-    otp.attempts += 1;
-    const locked = otp.attempts >= env.otp.maxAttempts;
-    await otp.save({ validateBeforeSave: false });
-    if (locked) throw ApiError.tooManyRequests("Too many incorrect attempts. Please request a new code.");
+    const updated = await Otp.findOneAndUpdate(activeCode, { $inc: { attempts: 1 } }, { returnDocument: "after" });
+    if (updated?.attempts >= env.otp.maxAttempts) throw ApiError.tooManyRequests("Too many incorrect attempts. Please request a new code.");
     throw ApiError.badRequest("Invalid or expired code.");
   }
 
-  await Otp.deleteOne({ _id: otp._id }); // one-time use
+  const consumed = await Otp.deleteOne(activeCode);
+  if (!consumed.deletedCount) throw ApiError.badRequest("Invalid or expired code.");
   return true;
 }
 

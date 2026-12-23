@@ -20,9 +20,9 @@ export const getOne = asyncHandler(async (req, res) => {
 
 /** POST /api/service-listings */
 export const create = asyncHandler(async (req, res) => {
-  const service = await serviceListings.createService(req.user._id, req.body);
-  const message = service.status === "active" ? "Service saved. The AI is finding matches." : "Draft saved.";
-  sendSuccess(res, { service }, message, 201);
+  const { record: service, reused } = await serviceListings.createService(req.user._id, req.body);
+  const message = service.status === "active" ? "Service saved. Ready for opportunity discovery." : "Draft saved.";
+  sendSuccess(res, { service, reused }, message, reused ? 200 : 201);
 });
 
 /** PATCH /api/service-listings/:id */

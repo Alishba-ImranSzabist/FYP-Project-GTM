@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { businessProfileSchema, serviceProviderProfileSchema } from "./profile.validation.js";
 import { BusinessProfile } from "./businessProfile.model.js";
 import { ServiceProviderProfile } from "./serviceProviderProfile.model.js";
+import { updateProfileSchema, adminProfileUpdateSchema } from "../users/user.validation.js";
 
 const firstMessage = (result) => result.error?.issues?.[0]?.message;
 
@@ -20,6 +21,40 @@ const validProvider = {
   experience: "5 years running outreach for D2C brands.",
   portfolio: ["https://example.com/work", "https://dribbble.com/shots/abc"],
 };
+
+const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkxoAAAAASUVORK5CYII=";
+
+test("account updates enforce signup name rules and restrict identity fields", () => {
+  assert.equal(updateProfileSchema.safeParse({ fullName: "Jean-Luc O’Connor", companyName: "A&K Services" }).success, true);
+  for (const input of [{ fullName: "123???" }, { fullName: "A".repeat(81) }, { companyName: "123" }, { companyName: "" }, { email: "other@example.test" }, { role: "admin" }, { password: "password" }, { userId: "other" }]) {
+    assert.equal(updateProfileSchema.safeParse(input).success, false);
+  }
+  assert.equal(adminProfileUpdateSchema.safeParse({ companyName: null }).success, true);
+  assert.equal(updateProfileSchema.safeParse({ companyName: null }).success, false);
+});
+
+test("avatar validation allows raster image data URLs and removal, rejects spoofed/unsupported/oversized data", () => {
+  assert.equal(updateProfileSchema.safeParse({ avatar: png }).success, true);
+  assert.equal(updateProfileSchema.safeParse({ avatar: null }).success, true);
+  for (const avatar of ["https://example.test/image.png", "data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,YWJj", "data:image/jpeg;base64,invalid", png.replace("image/png", "image/jpeg"), "data:image/png;base64," + "A".repeat(600001)]) {
+    assert.equal(updateProfileSchema.safeParse({ avatar }).success, false);
+  }
+});
+
+test("business and provider text rejects numeric-only or control-character content and accepts sensible technical terms", () => {
+  for (const [field, value] of [["businessName", "123???"], ["industry", "99999"], ["productDescription", "???"], ["targetMarket", "bad\u0000text"]]) {
+    assert.equal(businessProfileSchema.safeParse({ ...validBusiness, [field]: value }).success, false);
+  }
+  assert.equal(serviceProviderProfileSchema.safeParse({ skills: ["C++", "R", "3D design"], experience: "5 years\nWorking with SMEs" }).success, true);
+  for (const skills of [["123"], ["???"], ["Design", "design"], ["skill\u0000"]]) assert.equal(serviceProviderProfileSchema.safeParse({ skills }).success, false);
+});
+
+test("portfolio links reject credentials, malformed URLs and duplicates", () => {
+  for (const portfolio of [["https://"], ["javascript:alert(1)"], ["https://user:password@example.com/"], ["https://example.com/a b"], ["https://EXAMPLE.com", "https://example.com/"]]) {
+    assert.equal(serviceProviderProfileSchema.safeParse({ portfolio }).success, false);
+  }
+  assert.equal(serviceProviderProfileSchema.safeParse({ portfolio: ["https://example.com/work", "http://example.org/path"] }).success, true);
+});
 
 describe("businessProfileSchema", () => {
   test("accepts a full valid payload", () => {

@@ -4,8 +4,11 @@
  * explained to the user instead of sending unusable input to the AI service.
  */
 
-const hasText = (value) => typeof value === "string" && value.trim().length > 0;
-const hasItems = (value) => Array.isArray(value) && value.some((item) => hasText(item));
+import { hasMeaningfulText } from '../../utils/wizardValidation.js';
+import { campaignToday } from '../Campaigns/campaignForm.js';
+
+const hasText = (value) => typeof value === 'string' && hasMeaningfulText(value, 2);
+const hasItems = (value) => Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string' && hasMeaningfulText(item));
 
 export function getRecommendationReadiness(campaign) {
   if (!campaign) {
@@ -15,7 +18,7 @@ export function getRecommendationReadiness(campaign) {
     };
   }
 
-  if (campaign.status === "completed") {
+  if (campaign.status === "completed" || (campaign.status === 'active' && campaign.endDate && campaign.endDate.slice(0, 10) < campaignToday())) {
     return {
       isReady: false,
       missingFields: ["This campaign is completed. Duplicate it to create new recommendations."],
@@ -26,8 +29,8 @@ export function getRecommendationReadiness(campaign) {
 
   if (!hasText(campaign.name)) missingFields.push("Campaign name");
   if (!hasText(campaign.productName)) missingFields.push("Product or offer name");
-  if (!hasText(campaign.objective)) missingFields.push("Campaign objective");
-  if (!hasText(campaign.audienceType)) missingFields.push("Audience type");
+  if (!String(campaign.objective || '').trim()) missingFields.push("Campaign objective");
+  if (!String(campaign.audienceType || '').trim()) missingFields.push("Audience type");
   if (!hasItems(campaign.targetLocations)) missingFields.push("At least one target location");
   if (!hasItems(campaign.keywords)) missingFields.push("At least one campaign keyword");
 

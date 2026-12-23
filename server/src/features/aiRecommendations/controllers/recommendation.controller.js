@@ -28,6 +28,11 @@ export const getOne = asyncHandler(async (req, res) => {
   sendSuccess(res, { recommendation });
 });
 
+export const generationStatus = asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  sendSuccess(res, await recommendationService.getGenerationStatus(req.user._id, req.params.id));
+});
+
 export const collectionCampaigns = asyncHandler(async (req, res) => {
   sendSuccess(res, { campaigns: await recommendationService.listCollectionCampaigns(req.user._id) });
 });

@@ -35,6 +35,7 @@ const otpLimiter = rateLimit({
 router.post("/register", authLimiter, validate(registerSchema), controller.register);
 router.post("/login", authLimiter, validate(loginSchema), controller.login);
 router.post("/verify-login", authLimiter, validate(verifyLoginSchema), controller.verifyLogin);
+router.get("/login-verification-status", controller.loginVerificationStatus);
 router.post("/resend-login-code", otpLimiter, validate(resendLoginCodeSchema), controller.resendLoginCode);
 router.post("/logout", controller.logout);
 

@@ -7,6 +7,7 @@ import { SUPPORTED_AI_MODELS } from "../../constants/recommendation.constants.js
 
 const cooldowns = new Map();
 let projectCooldown;
+let compatibleServerCooldown;
 
 export function selectGeminiModels(models, selection = "auto") {
   const enabled = models.filter(({ enabled }) => enabled).map(({ id }) => id);
@@ -25,6 +26,7 @@ function retryError(cooldown, now) {
     retryAfter: String(Math.ceil((cooldown.retryAt - now) / 1000)),
     providerStatus: cooldown.providerStatus,
     providerModel: cooldown.providerModel,
+    fallbackReason: cooldown.fallbackReason,
   });
 }
 
@@ -54,6 +56,11 @@ export async function generateWithSelectedProvider({
     if (provider === "gemini" && projectCooldown?.retryAt > now) {
       lastError ??= retryError(projectCooldown, now);
       onModelFailure?.({ model: providerModel, reason: "project_cooldown", status: projectCooldown.providerStatus });
+      continue;
+    }
+    if (provider === "openai-compatible" && compatibleServerCooldown?.retryAt > now) {
+      lastError ??= retryError(compatibleServerCooldown, now);
+      onModelFailure?.({ model: providerModel, reason: "provider_cooldown", status: compatibleServerCooldown.providerStatus });
       continue;
     }
     const cooldownKey = `${provider}:${providerModel}`;
@@ -90,6 +97,7 @@ export async function generateWithSelectedProvider({
         error.providerModel = providerModel;
         error.providerStatus ??= 200;
         error.fallbackReason ??= "invalid_response";
+        error.totalTokens ??= result.totalTokens;
         throw error;
       }
       return result;
@@ -106,9 +114,11 @@ export async function generateWithSelectedProvider({
           message: error.message,
           providerStatus: error.providerStatus,
           providerModel,
+          fallbackReason: error.fallbackReason,
           retryAt: Date.now() + Number(error.retryAfter) * 1000,
         };
         if (error.fallbackReason === "project_quota") projectCooldown = entry;
+        else if (provider === "openai-compatible" && error.providerStatus === 530) compatibleServerCooldown = entry;
         else cooldowns.set(cooldownKey, entry);
       }
       if (!canTryNext(error)) throw error;
@@ -117,6 +127,7 @@ export async function generateWithSelectedProvider({
         reason: error.fallbackReason || "provider_error",
         status: error.providerStatus ?? error.statusCode,
         durationMs: Date.now() - now,
+        ...(Number.isFinite(error.totalTokens) && { totalTokens: error.totalTokens }),
         ...(error.part && { part: error.part }),
       };
       onModelFailure?.(failure);
@@ -126,7 +137,7 @@ export async function generateWithSelectedProvider({
       }
     }
   }
-  if (models.length > 1 && lastError) {
+  if (models.length > 1 && lastError && lastError.providerStatus !== 530) {
     lastError.message = lastError.statusCode === 429
       ? "The enabled AI models are busy or rate-limited. Please try again shortly."
       : "No enabled AI model completed the recommendation. Please try again shortly.";

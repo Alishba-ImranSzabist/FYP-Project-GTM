@@ -12,7 +12,18 @@ import { ROUTES } from "../../../constants/routes";
 export default function PanelShell({ config, user, onLogout, children }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(config.nav[0].items[0].label);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
   const { pathname } = useLocation();
+
+  async function handleLogout() {
+    if (logoutPending) return;
+    setLogoutPending(true);
+    setLogoutError("");
+    try { await onLogout(); }
+    catch (error) { setLogoutError(error.message || "Could not log out. Please try again."); }
+    finally { setLogoutPending(false); }
+  }
 
   // Nav items with a `to` (see panelConfig.js) are real pages and highlight by URL;
   // the others are still placeholders and highlight by click.
@@ -116,7 +127,7 @@ export default function PanelShell({ config, user, onLogout, children }) {
             <Settings size={17} aria-hidden="true" />
             <span>Account settings</span>
           </Link>
-          <button type="button" className="pnl-side__item" onClick={onLogout}>
+          <button type="button" className="pnl-side__item" onClick={handleLogout} disabled={logoutPending}>
             <LogOut size={17} aria-hidden="true" />
             <span>Log out</span>
           </button>
@@ -154,7 +165,8 @@ export default function PanelShell({ config, user, onLogout, children }) {
             <button
               type="button"
               className="pnl-iconbtn pnl-iconbtn--danger"
-              onClick={onLogout}
+              onClick={handleLogout}
+              disabled={logoutPending}
               title="Log out"
               aria-label="Log out"
             >
@@ -163,7 +175,10 @@ export default function PanelShell({ config, user, onLogout, children }) {
           </div>
         </header>
 
-        <main className="pnl__main">{children}</main>
+        <main className="pnl__main">
+          {logoutError && <div role="alert" className="form-alert" style={{ margin: "1rem" }}>{logoutError}</div>}
+          {children}
+        </main>
       </div>
     </div>
   );

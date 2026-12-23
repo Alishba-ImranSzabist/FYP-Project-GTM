@@ -13,3 +13,55 @@
 .gtmd-stat-link:hover{border-color:var(--color-primary);background:var(--color-primary-soft,#eaf4f2)}
 .gtmd-stat-link:focus-visible{outline:2px solid var(--color-primary);outline-offset:3px}
 @media(prefers-reduced-motion:reduce){.gtmd-stat-link{transition:none}}
+
+.gtmd-controls{align-items:center}
+.gtmd-cta{display:inline-flex;align-items:center;justify-content:center;min-height:44px;text-align:center}
+.gtmd-cta:focus-visible{outline:2px solid var(--color-primary);outline-offset:3px}
+.gtmd-stat{min-height:116px}
+.gtmd-stat>div{min-width:0;overflow-wrap:anywhere}
+.gtmd-activity-card{grid-template-rows:auto auto 1fr auto}
+.gtmd-distribution-card{grid-template-rows:auto auto 1fr}
+.gtmd-distribution{min-width:0}
+.gtmd-donut{flex:0 0 140px}
+.gtmd-error button{justify-self:start;cursor:pointer}
+.gtmd-table th:not(:first-child),.gtmd-table td:not(:first-child){text-align:right;white-space:nowrap}
+
+/* Improve contrast consistently across all three dashboards. */
+.gtmd p,
+.gtmd small,
+.gtmd .gtmd-legend {
+  color:#171d1b;
+}
+.gtmd .gtmd-stat p {
+  font-weight:600;
+}
+.gtmd .gtmd-stat svg,
+.gtmd .gtmd-recs h2 svg {
+  color:var(--color-primary-deep);
+  stroke-width:2.6;
+  width:26px;
+  height:26px;
+}
+.gtmd .gtmd-card,
+.gtmd .gtmd-picker-trigger {
+  border-color:#b9c6c1;
+}
+.gtmd .gtmd-stat-link:hover {
+  border-color:var(--color-primary-deep);
+}
+.gtmd .gtmd-recs>div+div {
+  border-color:#c2cec9;
+}
+.gtmd .gtmd-pair {
+  border-bottom-color:#9eafa8;
+  background:repeating-linear-gradient(to top,transparent 0,transparent calc(25% - 1px),#d4ddd9 25%);
+}
+.gtmd .gtmd-distribution p {
+  flex-wrap:wrap;
+}
+@media(max-width:600px){
+  .gtmd-stat{min-height:0}
+  .gtmd-controls>*{flex:1 1 100%;width:100%}
+  .gtmd-bars{gap:3px;height:180px}
+  .gtmd-pair{gap:1px}
+}

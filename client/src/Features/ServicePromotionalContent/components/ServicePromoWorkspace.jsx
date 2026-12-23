@@ -1,5 +1,4 @@
-import PromoWorkspace from '../../PromotionalContent/components/PromoWorkspace';
-import useServicePromotionalContent from '../Hooks/useServicePromotionalContent';
+import BusinessPromoWorkspace from '../../PromotionalContent/components/BusinessPromoWorkspace';
 export default function ServicePromoWorkspace() {
-  return <PromoWorkspace role="service_provider" useSources={useServicePromotionalContent}/>;
+  return <BusinessPromoWorkspace role="service_provider"/>;
 }

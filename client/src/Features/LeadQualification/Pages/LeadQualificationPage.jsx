@@ -11,7 +11,9 @@ import useQualificationStore from '../Hooks/useQualificationStore';
 import {criteria,readStore,storageKey} from '../Services/qualificationStore';
 import useBackgroundQualification from '../Hooks/useBackgroundQualification';
 import {leadQualificationApi} from '../Services/leadQualificationApi.service';
-import {readQualificationView,restoreQualificationStep,saveQualificationView} from '../Services/qualificationView';
+import {readQualificationView,saveQualificationView} from '../Services/qualificationView';
+import useQualificationStep from '../Hooks/useQualificationStep';
+import {useDashboardOrigin} from '../../Dashboard/components/DashboardBackLink';
 import {matchesScoreRange,qualificationBands,scoreBand} from '../Services/qualificationPolicy';
 import RecommendationPicker from '../../AIRecommendations/components/RecommendationPicker';
 import GeminiModelSelect from '../../AIRecommendations/components/GeminiModelSelect';
@@ -25,6 +27,7 @@ const stepLabels = ['Campaign & Leads', 'Qualification', 'Review', 'Lead History
 
 export default function LeadQualificationPage(){
  const {user,logout}=useAuth(),navigate=useNavigate(); const {store,commit,error}=useQualificationStore(user);
+ const fromDashboard=useDashboardOrigin();
  const {confirm,confirmation}=useConfirmation();
  const workspaceKey=storageKey(user);
  const viewKey=`${workspaceKey}:view`;
@@ -34,7 +37,7 @@ export default function LeadQualificationPage(){
  const [aiModel,setAiModel]=useState(initialView.aiModel||'auto');
  const [aiModels,setAiModels]=useState([]);
  const [modelOptionsError,setModelOptionsError]=useState('');
- const [step,setStep]=useState(()=>restoreQualificationStep(initialView.step,{firstStep:0,phase:execution.phase,hasResult:!!execution.run}));
+ const [step,setStep]=useQualificationStep(initialView.step,{firstStep:0,phase:execution.phase,hasResult:!!execution.run});
  const [scans,setScans]=useState([]),[campaign,setCampaign]=useState(initialView.campaign||''),[leads,setLeads]=useState([]),[selected,setSelected]=useState(Array.isArray(initialView.selected)?initialView.selected:[]),[query,setQuery]=useState(initialView.query||''),[filter,setFilter]=useState(initialView.filter||'All'),[scoreFilter,setScoreFilter]=useState(()=>qualificationBands.some(band=>band.range===initialView.scoreFilter)?initialView.scoreFilter:'All'),[locationFilter,setLocationFilter]=useState(initialView.locationFilter||'All'),[runId,setRunId]=useState(initialView.runId||''),[detail,setDetail]=useState(null),[notice,setNotice]=useState(''),[loading,setLoading]=useState(true),[retry,setRetry]=useState(0),[history,setHistory]=useState([]);
  const latestRun=execution.run;
  const [savingDecision,setSavingDecision]=useState(false);
@@ -108,7 +111,9 @@ export default function LeadQualificationPage(){
    }
  }
  return <PanelShell config={PANEL_CONFIG.business} user={user} onLogout={async()=>{await logout();navigate(ROUTES.home,{replace:true});}} compactHeader><div className="lq-page">
- <Link className="lq-back" to={ROUTES.dataEnrichment}><ArrowLeft size={16}/> Back to Data & Lead Enrichment History</Link>
+ {fromDashboard
+   ? <Link className="lq-back lq-dashboard-back" to={ROUTES.dashboard}><ArrowLeft size={16}/> Back to Dashboard</Link>
+   : <Link className="lq-back" to={ROUTES.dataEnrichment}><ArrowLeft size={16}/> Back to Data & Lead Enrichment History</Link>}
  <h1>{['Select Campaign & Leads','AI Lead Qualification','Qualified Leads','Lead History'][step]}</h1>
  <p>Review saved campaign leads and manage qualification.</p>
  <nav className="lq-steps" aria-label="Business lead qualification steps">

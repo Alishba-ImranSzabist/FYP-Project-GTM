@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Building2,
@@ -9,14 +8,14 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import BrandMark from "../../../Shared_Components/BrandMark";
 import Button from "../../../Shared_Components/Button";
 import FormAlert from "../../Auth/components/FormAlert";
 import { ROUTES } from "../../../constants/routes";
 import useAuth from "../../Auth/Hooks/useAuth";
-import { ROLE_PROFILE_CONFIG } from "../roleProfile";
-import { profileService } from "../Services/profile.service";
+import { profileProgress, ROLE_PROFILE_CONFIG } from "../roleProfile";
+import useRoleProfile from "../Hooks/useRoleProfile";
 import ProfileEditCard from "../components/ProfileEditCard";
 import "../../Auth/Auth.css";
 import "../Panel.css";
@@ -46,31 +45,18 @@ function SkeletonCard({ label }) {
  */
 export default function ProfilePage() {
   const { user, loading } = useAuth();
-  const [roleProfile, setRoleProfile] = useState(null);
-  const [loadingProfile, setLoadingProfile] = useState(true);
-  const [profileError, setProfileError] = useState("");
-  const [editing, setEditing] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const editing = params.get("edit") === "1";
+  function setEditing(value) {
+    const next = new URLSearchParams(params);
+    if (value) next.set("edit", "1");
+    else next.delete("edit");
+    setParams(next, { replace: !value });
+  }
 
   const config = user ? ROLE_PROFILE_CONFIG[user.role] : undefined;
 
-  const loadProfile = useCallback(async () => {
-    setLoadingProfile(true);
-    setProfileError("");
-    try {
-      const data = await profileService.getRoleProfile();
-      setRoleProfile(data.profile ?? null);
-    } catch (err) {
-      setProfileError(err.message || "Could not load your profile.");
-    } finally {
-      setLoadingProfile(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (config) loadProfile();
-    else setLoadingProfile(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const { profile: roleProfile, setProfile: setRoleProfile, loading: loadingProfile, error: profileError, retry: loadProfile } = useRoleProfile(user?.id, Boolean(config));
 
   if (loading) return null;
   if (!user) return <Navigate to={ROUTES.login} replace />;
@@ -82,18 +68,7 @@ export default function ProfilePage() {
     .join("")
     .toUpperCase();
 
-  const completion = config ? config.profileCompletion(roleProfile) : null;
-  const roleDone = Boolean(completion && completion.done === completion.total);
-  const steps = config
-    ? [
-        { label: "Account details", done: Boolean(user.fullName && user.email) },
-        { label: "Profile photo", done: Boolean(user.avatar) },
-        { label: config.editTitle, done: roleDone },
-      ]
-    : [];
-  const percent = steps.length
-    ? Math.round((steps.filter((s) => s.done).length / steps.length) * 100)
-    : 0;
+  const { steps, roleDone, percent } = config ? profileProgress(user, config, roleProfile) : { steps: [], roleDone: false, percent: 0 };
 
   const factsCard = (
     <section className="prof__card">
@@ -238,7 +213,7 @@ export default function ProfilePage() {
           </div>
           {!editing && (
             <div className="prof__id-actions">
-              <Button variant="primary" size="sm" icon={Pencil} onClick={() => setEditing(true)}>
+              <Button variant="primary" size="sm" icon={Pencil} disabled={Boolean(config && (loadingProfile || profileError))} onClick={() => setEditing(true)}>
                 Edit profile
               </Button>
             </div>
@@ -248,7 +223,15 @@ export default function ProfilePage() {
         {config ? (
           <div className="prof__layout">
             <div className="prof__layout-main">
-              {editing ? (
+              {loadingProfile ? (
+                <SkeletonCard label="Loading your profile" />
+              ) : profileError ? (
+                <section className="prof__card">
+                  <h2 className="prof__card-title">{config.editTitle}</h2>
+                  <FormAlert message={profileError} />
+                  <div className="prof__actions"><Button variant="outline" size="sm" onClick={loadProfile}>Try again</Button></div>
+                </section>
+              ) : editing ? (
                 <ProfileEditCard
                   initialProfile={roleProfile}
                   onCancel={() => setEditing(false)}
@@ -257,31 +240,19 @@ export default function ProfilePage() {
                     setEditing(false);
                   }}
                 />
-              ) : loadingProfile ? (
-                <SkeletonCard label="Loading your profile" />
-              ) : profileError ? (
-                <section className="prof__card">
-                  <h2 className="prof__card-title">{config.editTitle}</h2>
-                  <FormAlert message={profileError} />
-                  <div className="prof__actions">
-                    <Button variant="outline" size="sm" onClick={loadProfile}>
-                      Try again
-                    </Button>
-                  </div>
-                </section>
               ) : (
                 roleSummaryCard
               )}
             </div>
 
             <aside className="prof__layout-side" aria-label="Profile overview">
-              {!editing && (
+              {!editing && !loadingProfile && !profileError && (
                 <section className="prof__card">
                   <h2 className="prof__card-title">Profile completion</h2>
                   <div className="prof__progress-top prof__progress-top--compact">
                     <span className="prof__percent prof__percent--sm">{percent}%</span>
                     <p className="prof__card-intro">
-                      {roleDone
+                      {percent === 100
                         ? "Your profile is complete — nice work!"
                         : "Finish the remaining steps for better matches."}
                     </p>
@@ -304,7 +275,7 @@ export default function ProfilePage() {
                         ) : (
                           <Circle size={17} aria-hidden="true" />
                         )}
-                        <span>{step.label}</span>
+                        <span>{step.label}{step.optional && <small> · optional</small>}</span>
                       </li>
                     ))}
                   </ul>

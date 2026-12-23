@@ -20,8 +20,10 @@ async function request(path, { method = "GET", body } = {}) {
       credentials: "include",
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(path === "/auth/me" ? 8000 : 60000),
     });
-  } catch {
+  } catch (error) {
+    if (error.name === "TimeoutError") throw new ApiError("The server took too long to respond. Please try again.");
     throw new ApiError("Cannot reach the server. Please check your connection and try again.");
   }
 
@@ -41,6 +43,7 @@ export const authService = {
   verifyLogin: (payload) =>
     request("/auth/verify-login", { method: "POST", body: { ...payload, deviceId: getDeviceId() } }),
   resendLoginCode: (payload) => request("/auth/resend-login-code", { method: "POST", body: payload }),
+  loginVerificationStatus: () => request("/auth/login-verification-status"),
   logout: () => request("/auth/logout", { method: "POST" }),
   me: () => request("/auth/me"),
 

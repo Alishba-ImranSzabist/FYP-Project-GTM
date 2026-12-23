@@ -1,49 +1,24 @@
-/** All HTTP calls for the Campaigns feature live here. Components never call fetch directly. */
+import { wizardRequest as request, validRecord, validPage } from '../../../utils/wizardRequest';
+export { ApiError } from '../../AIRecommendations/Services/recommendationApi.service.js';
 
-const API_URL = import.meta.env.VITE_API_URL || "/api";
-
-export class ApiError extends Error {
-  constructor(message, { status, fieldErrors } = {}) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.fieldErrors = fieldErrors || {};
-  }
-}
-
-async function request(path, { method = "GET", body } = {}) {
-  let res;
-  try {
-    res = await fetch(`${API_URL}${path}`, {
-      method,
-      credentials: "include", // sends / receives the httpOnly auth cookie
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new ApiError("Cannot reach the server. Please check your connection and try again.");
-  }
-
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(json.message || "Something went wrong.", {
-      status: res.status,
-      fieldErrors: json.errors,
-    });
-  }
-  return json.data;
-}
+const checkRecord = record => validRecord(record, ['draft', 'active', 'completed']) && Array.isArray(record.targetLocations);
+const checkOne = data => checkRecord(data?.campaign);
+const checkList = data => validPage(data, 'campaigns', checkRecord) && ['all', 'draft', 'active', 'completed'].every(key => Number.isSafeInteger(data.counts?.[key]) && data.counts[key] >= 0);
 
 export const campaignService = {
-  /** -> { campaigns, counts: {all, draft, active, completed}, total, page, pages } */
   list: ({ status = "all", page = 1, limit = 20 } = {}) => {
     const query = new URLSearchParams({ page, limit });
     if (status !== "all") query.set("status", status);
-    return request(`/campaigns?${query}`);
+    return request(`/campaigns?${query}`, { validate: checkList });
   },
-  get: (id) => request(`/campaigns/${id}`), // -> { campaign }
-  create: (payload) => request("/campaigns", { method: "POST", body: payload }),
-  update: (id, payload) => request(`/campaigns/${id}`, { method: "PATCH", body: payload }),
-  remove: (id) => request(`/campaigns/${id}`, { method: "DELETE" }),
-  duplicate: (id) => request(`/campaigns/${id}/duplicate`, { method: "POST" }),
+  get: id => request(`/campaigns/${id}`, { validate: checkOne }),
+  create: async payload => {
+    const result = await request('/campaigns', { method: 'POST', body: payload, validate: checkOne });
+    if (!result.reused) return result;
+    const { creationId, ...changes } = payload;
+    return campaignService.update(result.campaign.id, changes);
+  },
+  update: (id, payload) => request(`/campaigns/${id}`, { method: 'PATCH', body: payload, validate: checkOne }),
+  remove: id => request(`/campaigns/${id}`, { method: 'DELETE', validate: data => data === null }),
+  duplicate: id => request(`/campaigns/${id}/duplicate`, { method: 'POST', validate: checkOne }),
 };

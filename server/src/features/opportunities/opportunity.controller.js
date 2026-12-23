@@ -25,8 +25,13 @@ export const get = asyncHandler(async (req, res) => {
   sendSuccess(res, { run });
 });
 
+export const cancel = asyncHandler(async (req, res) => {
+  const run = await opportunities.cancelOpportunityScan(req.user._id, req.params.runId);
+  sendSuccess(res, { run });
+});
+
 export const savedHistory = asyncHandler(async (req, res) => {
-  const page = Math.max(1, Math.min(10000, Number.parseInt(req.query.page, 10) || 1));
+  const page = req.query.page;
   sendSuccess(res, await opportunities.getSavedOpportunityHistory(req.user._id, page));
 });
 

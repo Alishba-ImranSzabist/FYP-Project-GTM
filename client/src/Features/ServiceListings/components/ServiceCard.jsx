@@ -8,7 +8,7 @@ import { STATUS_META } from "../serviceListingConfig";
 function matchesText({ status, stats }) {
   if (status === "draft") return "Not matching yet. Finish the draft to start.";
   if (status === "paused") return "Matching is off";
-  if (!stats.newMatches && !stats.savedMatches) return "Looking for matches…";
+  if (!stats.newMatches && !stats.savedMatches) return "Ready for opportunity discovery";
   const parts = [`${stats.newMatches} new match${stats.newMatches === 1 ? "" : "es"}`];
   if (stats.savedMatches) parts.push(`${stats.savedMatches} saved`);
   return parts.join(" · ");

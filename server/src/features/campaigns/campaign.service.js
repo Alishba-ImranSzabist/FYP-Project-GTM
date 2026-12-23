@@ -1,6 +1,8 @@
 import { ApiError } from "../../utils/ApiError.js";
 import { CAMPAIGN_LIMITS, CAMPAIGN_STATUS } from "./campaign.constants.js";
 import { Campaign } from "./campaign.model.js";
+import { createWizardRecord } from "../../utils/createWizardRecord.js";
+import { campaignToday } from "./campaign.validation.js";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -39,8 +41,7 @@ function normalizeBudget(data) {
 
 /** Active campaigns whose end date has passed become "completed". Cheap: one indexed update. */
 async function completeExpiredCampaigns(userId) {
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
+  const today = new Date(`${campaignToday()}T00:00:00Z`);
   await Campaign.updateMany(
     { userId, status: CAMPAIGN_STATUS.ACTIVE, endDate: { $lt: today } },
     { $set: { status: CAMPAIGN_STATUS.COMPLETED } }
@@ -78,18 +79,27 @@ export async function listCampaigns(userId, { status, page, limit }) {
 }
 
 export async function getCampaign(userId, id) {
+  await completeExpiredCampaigns(userId);
   return findOwned(userId, id);
 }
 
-export async function createCampaign(userId, data) {
+export async function createCampaign(userId, { creationId, ...data }) {
   normalizeBudget(data);
-  return Campaign.create({ ...data, userId });
+  return createWizardRecord(Campaign, userId, data, creationId);
 }
 
 export async function updateCampaign(userId, id, data) {
+  await completeExpiredCampaigns(userId);
   const campaign = await findOwned(userId, id);
   if (campaign.status === CAMPAIGN_STATUS.COMPLETED) {
     throw ApiError.conflict("A completed campaign can no longer be edited. Duplicate it instead.");
+  }
+  if (campaign.status === CAMPAIGN_STATUS.ACTIVE && data.status === CAMPAIGN_STATUS.DRAFT) {
+    throw ApiError.conflict("An active campaign cannot be changed back into a draft.");
+  }
+  if (data.startDate && data.startDate < campaignToday() &&
+      (campaign.status !== CAMPAIGN_STATUS.ACTIVE || data.startDate !== campaign.startDate?.toISOString().slice(0, 10))) {
+    throw ApiError.badRequest("Please fix the highlighted fields.", { startDate: "Start date cannot be in the past. Choose today or a future date." });
   }
 
   normalizeBudget(data);

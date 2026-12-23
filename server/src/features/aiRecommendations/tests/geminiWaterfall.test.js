@@ -197,3 +197,46 @@ test("admin writes validate newly enabled models and guard against stale updates
   assert.equal(result.model, backup.id);
   assert.equal(result.version, 3);
 });
+
+test("Qwen tunnel outage skips both models until the shared server cooldown expires", async (t) => {
+  const firstQwen = "qwen2.5-coder:14b";
+  const secondQwen = "qwen2.5-coder:7b";
+  const gemini = "gemini-after-tunnel-outage";
+  let now = Date.now() + 120_000;
+  t.mock.method(Date, "now", () => now);
+  const calls = [];
+  const failures = [];
+  let recovered = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/chat/completions")) {
+      const model = JSON.parse(options.body).model;
+      calls.push(model);
+      if (recovered) return Response.json({ model, choices: [{ message: { content: "{}" } }] });
+      return new Response("<title>1033: Cloudflare Tunnel error</title>", {
+        status: 530,
+        headers: { "Content-Type": "text/html", "Retry-After": "30" },
+      });
+    }
+    calls.push(gemini);
+    return Response.json({ modelVersion: gemini, candidates: [{ content: { parts: [{ text: "{}" }] } }] });
+  });
+  const options = { modelKey: "fast", models: [firstQwen, secondQwen, gemini],
+    systemPrompt: "Return JSON", userPrompt: "Campaign", onModelFailure: failure => failures.push(failure) };
+
+  assert.equal((await generateWithSelectedProvider(options)).providerModel, gemini);
+  assert.deepEqual(calls, [firstQwen, gemini]);
+  assert.equal(failures[0].status, 530);
+  assert.equal(failures[0].reason, "connection");
+  assert.equal(failures[1].reason, "provider_cooldown");
+
+  await assert.rejects(generate(firstQwen, secondQwen), {
+    statusCode: 503, providerStatus: 530, fallbackReason: "connection", retryAfter: "30",
+  });
+  assert.equal((await generateWithSelectedProvider(options)).providerModel, gemini);
+  assert.deepEqual(calls, [firstQwen, gemini, gemini]);
+
+  now += 30_001;
+  recovered = true;
+  assert.equal((await generateWithSelectedProvider(options)).providerModel, firstQwen);
+  assert.equal(calls.at(-1), firstQwen);
+});

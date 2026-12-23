@@ -53,6 +53,7 @@ export async function generateWithOpenAICompatible({ systemPrompt, userPrompt, p
   let response;
   let payload;
   let retryAfterSeconds;
+  let edgeErrorCode;
   const signal = AbortSignal.timeout(timeoutMs);
   const deadline = Date.now() + timeoutMs;
   const body = JSON.stringify({
@@ -74,7 +75,14 @@ export async function generateWithOpenAICompatible({ systemPrompt, userPrompt, p
         signal,
         body,
       });
-      payload = await readCompletion(response);
+      if (response.status === 530) {
+        const errorPage = await response.text();
+        const diagnostic = response.headers.get("cf-error-code");
+        edgeErrorCode = /^1\d{3}$/.test(diagnostic || "") ? diagnostic
+          : errorPage.match(/(?:error\s*(?:code)?\s*[:#]?\s*|<title>\s*)(1\d{3})\b/i)?.[1];
+      } else {
+        payload = await readCompletion(response);
+      }
       const retryAfter = response.headers.get("retry-after");
       retryAfterSeconds = /^\d+$/.test(retryAfter || "")
         ? Number(retryAfter) : Math.ceil((Date.parse(retryAfter) - Date.now()) / 1000);
@@ -94,18 +102,20 @@ export async function generateWithOpenAICompatible({ systemPrompt, userPrompt, p
 
   if (!response.ok) {
     const gatewayTimeout = [504, 524].includes(response.status);
-    const error = new ApiError(gatewayTimeout ? 504 : [429, 503].includes(response.status) ? response.status : 502,
+    const originUnavailable = response.status === 530;
+    const error = new ApiError(gatewayTimeout ? 504 : originUnavailable ? 503 : [429, 503].includes(response.status) ? response.status : 502,
       response.status === 429 ? "The Qwen-compatible server rate limit was reached. Trying the next enabled model."
         : response.status === 401 || response.status === 403 ? "The Qwen-compatible server rejected its API key."
+          : originUnavailable ? "The Qwen server is temporarily unreachable through its gateway. Trying another enabled model when available."
           : gatewayTimeout ? "The Qwen server gateway timed out before completing the response."
           : "The Qwen-compatible server could not complete this recommendation.");
     error.providerStatus = response.status;
     error.fallbackReason = {
       401: "credentials", 403: "credentials", 404: "model_unavailable", 429: "rate_limit",
-      503: "overloaded", 504: "timeout", 524: "timeout",
+      503: "overloaded", 504: "timeout", 524: "timeout", 530: "connection",
     }[response.status] || "provider_error";
     if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) error.retryAfter = String(retryAfterSeconds);
-    console.warn("[AI compatible] Request rejected", { model: providerModel, status: response.status });
+    console.warn("[AI compatible] Request rejected", { model: providerModel, status: response.status, ...(edgeErrorCode && { edgeErrorCode }) });
     throw error;
   }
 
