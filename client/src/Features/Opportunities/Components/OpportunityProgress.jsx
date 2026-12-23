@@ -6,6 +6,7 @@ const states = {
   completed: ["Complete", "ready"],
   partial: ["Complete with errors", "queued"],
   failed: ["Failed", "offline"],
+  cancelled: ["Cancelled", "queued"],
   skipped: ["Skipped", "queued"],
   "not-included": ["Not included", "queued"],
   idle: ["Awaiting selection", "queued"],
@@ -51,7 +52,7 @@ export default function OpportunityProgress({ run, apolloProgress }) {
     ...run?.sourceProgress?.find((item) => item.source === source.source),
   }));
   const includedSources = sources.filter(({ status }) => status !== "not-included");
-  const finishedSources = includedSources.filter(({ status }) => ["completed", "failed", "skipped"].includes(status)).length;
+  const finishedSources = includedSources.filter(({ status }) => ["completed", "failed", "skipped", "cancelled"].includes(status)).length;
   return (
     <>
       <div className="opp-progress-track">

@@ -4,6 +4,7 @@ import { protect, authorize } from "../../middleware/authMiddleware.js";
 import { validate } from "../../middleware/validate.js";
 import { asyncHandler, sendSuccess } from "../../utils/response.js";
 import { USER_ROLES } from "../users/user.model.js";
+import { env } from '../../config/env.js';
 import { cancelRun, enrichReviewedLeads, getRun, retryTimedOutSource, saveCollectedLeads, startRun } from "./dataEnrichment.service.js";
 import { apifySources, buildActorInputs, hasForeignLocation, locationParts, splitLocations } from "./apifySources.js";
 import { ScraperSettings } from "./dataEnrichment.models.js";
@@ -48,7 +49,7 @@ const runInput = z.object({
 
 router.use(protect, authorize(USER_ROLES.BUSINESS));
 
-router.get("/saved", validate(z.object({ page: z.coerce.number().int().min(1).max(10000).default(1) }), "query"), asyncHandler(async (req, res) => {
+router.get("/saved", validate(z.object({ page: z.coerce.number().int().min(1).max(10000).default(1) }).strict(), "query"), asyncHandler(async (req, res) => {
   sendSuccess(res, await getSavedBusinessHistory(req.user._id, req.query.page));
 }));
 router.get("/saved/:id", validate(z.object({ id: objectId }), "params"), asyncHandler(async (req, res) => {
@@ -73,7 +74,7 @@ router.get("/sources", asyncHandler(async (req, res) => {
       exampleInput: buildActorInputs(id, [{ keywords: ["bakeries"], limit: 5 }], "Gulberg, Lahore")[0],
     },
   ]));
-  sendSuccess(res, { sources, apolloConfigured: Boolean(process.env.APOLLO_API_KEY?.trim()) });
+  sendSuccess(res, { sources, apifyConfigured: Boolean(env.apify.token), apolloConfigured: Boolean(process.env.APOLLO_API_KEY?.trim()) });
 }));
 router.put("/sources", validate(z.object({
   maps: scraperPreferences, instagram: scraperPreferences, web: scraperPreferences, linkedin: scraperPreferences,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Coins, Search, Sparkles, Users } from "lucide-react";
 import FormField from "../../../Shared_Components/FormField";
+import Button from '../../../Shared_Components/Button';
 import AIModelManagementLayout from "../components/AIModelManagementLayout";
 import ConfigPageHeader from "../components/ConfigPageHeader";
 import { ConfigPanel, FeedbackMessage } from "../components/ConfigControls";
@@ -10,6 +11,7 @@ import { request } from "../../AIRecommendations/Services/recommendationApi.serv
 const formatCount = (value) => Number(value || 0).toLocaleString();
 
 const outcomeLabels = {
+  running: "Generation in progress",
   gemini: "Plan generated",
   "openai-compatible": "Plan generated",
   fallback: "Rules-based plan saved",
@@ -22,6 +24,7 @@ function generationSource(record) {
 }
 
 function providerResult(attempt) {
+  if (attempt.outcome === 'running') return 'Waiting for provider';
   if (attempt.providerStatus === 429) return "429 - Quota or rate limit";
   if (attempt.providerStatus === 503) return "503 - Provider unavailable";
   if (attempt.providerStatus === 200) return "200 - Response received";
@@ -37,19 +40,23 @@ export default function AIUsageLogsPage() {
   const [attempts, setAttempts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setError('');
     request("/ai-recommendations/admin/usage")
       .then(({ records, attempts }) => {
         if (!active) return;
+        if (!Array.isArray(records) || !Array.isArray(attempts)) throw new Error('Usage response was incomplete. Please retry.');
         setUsageRecords(records);
         setAttempts(attempts ?? []);
       })
       .catch((err) => { if (active) setError(err.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [reload]);
 
   const filteredRecords = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -67,7 +74,7 @@ export default function AIUsageLogsPage() {
   const stats = [
     { label: "Total users", value: usageRecords.length ? formatCount(totalUsers) : "—", note: "Users with recommendations", icon: Users },
     { label: "Recommendations", value: usageRecords.length ? formatCount(totalRequests) : "—", note: "Plans generated", icon: Sparkles },
-    { label: "Total AI tokens used", value: usageRecords.length ? formatCount(totalTokens) : "—", note: "Tokens reported by AI providers", icon: Coins },
+    { label: "Tokens for generated plans", value: usageRecords.length ? formatCount(totalTokens) : "—", note: "Tokens reported for completed recommendations", icon: Coins },
   ];
 
   return (
@@ -77,7 +84,7 @@ export default function AIUsageLogsPage() {
         description="Review recommendations, model usage and recent generation attempts."
       />
 
-      {error && <FeedbackMessage type="error">{error}</FeedbackMessage>}
+      {error && <><FeedbackMessage type="error">{error}</FeedbackMessage><Button variant="outline" size="sm" onClick={() => setReload(value => value + 1)}>Retry</Button></>}
 
       <div className="aimm-usage-stats aimm-usage-stats--simple">
         {stats.map((stat) => {

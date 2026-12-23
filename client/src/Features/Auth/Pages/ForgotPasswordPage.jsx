@@ -7,8 +7,9 @@ import { ROUTES } from "../../../constants/routes";
 import useAuthForm from "../Hooks/useAuthForm";
 import { authService } from "../Services/auth.service";
 import { Mail } from "lucide-react";
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { useEffect } from "react";
+import { readEmailDraft, saveEmailDraft } from "../Services/authFlowSession";
+import { emailValidationMessage } from "../Services/authValidation";
 
 /**
  * Step 1 of forgot-password: ask for the email, fire the OTP (server always
@@ -18,18 +19,23 @@ export default function ForgotPasswordPage() {
   const navigate = useNavigate();
 
   const form = useAuthForm({
-    initialValues: { email: "" },
+    initialValues: () => ({ email: readEmailDraft("forgot") || readEmailDraft("login") }),
+    validateOnBlur: true,
     validate: ({ email }) => {
       const e = {};
-      if (!EMAIL_RE.test(email.trim())) e.email = "Enter a valid work email.";
+      const emailError = emailValidationMessage(email);
+      if (emailError) e.email = emailError;
       return e;
     },
     onSubmit: async ({ email }) => {
       await authService.forgotPassword({ email: email.trim() });
+      saveEmailDraft("reset", email.trim());
       // remember which email we sent to, then move to the code + new-password step
       navigate(ROUTES.resetPassword, { state: { email: email.trim() } });
     },
   });
+
+  useEffect(() => saveEmailDraft("forgot", form.values.email), [form.values.email]);
 
   return (
     <AuthLayout>
@@ -51,6 +57,7 @@ export default function ForgotPasswordPage() {
           autoComplete="email"
           value={form.values.email}
           onChange={form.handleChange}
+          onBlur={form.handleBlur}
           error={form.errors.email}
         />
 

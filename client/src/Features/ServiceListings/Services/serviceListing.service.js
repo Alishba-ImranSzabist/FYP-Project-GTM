@@ -1,47 +1,22 @@
-/** All HTTP calls for the Service Setup feature live here. Components never call fetch directly. */
+import { wizardRequest as request, validRecord, validPage } from '../../../utils/wizardRequest';
+export { ApiError } from '../../AIRecommendations/Services/recommendationApi.service.js';
 
-const API_URL = import.meta.env.VITE_API_URL || "/api";
-
-export class ApiError extends Error {
-  constructor(message, { status, fieldErrors } = {}) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.fieldErrors = fieldErrors || {};
-  }
-}
-
-async function request(path, { method = "GET", body } = {}) {
-  let res;
-  try {
-    res = await fetch(`${API_URL}${path}`, {
-      method,
-      credentials: "include", // sends / receives the httpOnly auth cookie
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new ApiError("Cannot reach the server. Please check your connection and try again.");
-  }
-
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new ApiError(json.message || "Something went wrong.", {
-      status: res.status,
-      fieldErrors: json.errors,
-    });
-  }
-  return json.data;
-}
+const checkRecord = record => validRecord(record, ['draft', 'active', 'paused']) && Array.isArray(record.keywords) && record.stats && Number.isFinite(record.stats.newMatches) && Number.isFinite(record.stats.savedMatches);
+const checkOne = data => checkRecord(data?.service);
+const checkList = data => validPage(data, 'services', checkRecord);
 
 export const serviceListingService = {
-  /** -> { services, total, page, pages } */
-  list: ({ page = 1, limit = 20 } = {}) => request(`/service-listings?${new URLSearchParams({ page, limit })}`),
-  recentDraft: () => request("/service-listings/draft/recent"), // -> { service: ServiceListing | null }
-  get: (id) => request(`/service-listings/${id}`), // -> { service }
-  create: (payload) => request("/service-listings", { method: "POST", body: payload }),
-  update: (id, payload) => request(`/service-listings/${id}`, { method: "PATCH", body: payload }),
-  setStatus: (id, status) => request(`/service-listings/${id}/status`, { method: "PATCH", body: { status } }),
-  remove: (id) => request(`/service-listings/${id}`, { method: "DELETE" }),
-  duplicate: (id) => request(`/service-listings/${id}/duplicate`, { method: "POST" }),
+  list: ({ page = 1, limit = 20 } = {}) => request(`/service-listings?${new URLSearchParams({ page, limit })}`, { validate: checkList }),
+  recentDraft: () => request("/service-listings/draft/recent", { validate: data => data?.service === null || checkOne(data) }),
+  get: id => request(`/service-listings/${id}`, { validate: checkOne }),
+  create: async payload => {
+    const result = await request('/service-listings', { method: 'POST', body: payload, validate: checkOne });
+    if (!result.reused) return result;
+    const { creationId, ...changes } = payload;
+    return serviceListingService.update(result.service.id, changes);
+  },
+  update: (id, payload) => request(`/service-listings/${id}`, { method: 'PATCH', body: payload, validate: checkOne }),
+  setStatus: (id, status) => request(`/service-listings/${id}/status`, { method: "PATCH", body: { status }, validate: checkOne }),
+  remove: id => request(`/service-listings/${id}`, { method: 'DELETE', validate: data => data === null }),
+  duplicate: id => request(`/service-listings/${id}/duplicate`, { method: 'POST', validate: checkOne }),
 };

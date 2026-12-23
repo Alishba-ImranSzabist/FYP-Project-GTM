@@ -1,31 +1,48 @@
 import { asyncHandler, sendSuccess } from "../../utils/response.js";
-import { clearAuthCookie, setAuthCookie } from "../../utils/generateToken.js";
+import { clearAuthCookie, clearLoginChallengeCookie, LOGIN_CHALLENGE_COOKIE, requestAuthToken, setAuthCookie, setLoginChallengeCookie } from "../../utils/generateToken.js";
 import * as authService from "./auth.service.js";
+
+const challengeToken = (req) => req.cookies?.[LOGIN_CHALLENGE_COOKIE];
+const loginChallenge = (req) => authService.readLoginChallenge(challengeToken(req));
 
 export const register = asyncHandler(async (req, res) => {
   const { user, token, verificationEmailSent } = await authService.register(req.body);
+  await authService.revokeLoginChallenge(challengeToken(req));
   setAuthCookie(res, token);
+  clearLoginChallengeCookie(res);
   sendSuccess(res, { user, verificationEmailSent }, "Account created.", 201);
 });
 
 export const login = asyncHandler(async (req, res) => {
   const result = await authService.login(req.body);
+  await authService.revokeLoginChallenge(challengeToken(req));
   if (result.requiresVerification) {
+    setLoginChallengeCookie(res, result.challenge);
+    clearAuthCookie(res);
     return sendSuccess(res, { requiresVerification: true }, "We emailed you a security code.");
   }
-  setAuthCookie(res, result.token);
+  setAuthCookie(res, result.token, result.remember);
+  clearLoginChallengeCookie(res);
   sendSuccess(res, { user: result.user }, "Logged in.");
 });
 
 export const verifyLogin = asyncHandler(async (req, res) => {
-  const { user, token } = await authService.verifyLogin(req.body);
-  setAuthCookie(res, token);
+  const { user, token, remember } = await authService.verifyLogin(req.body, await loginChallenge(req));
+  await authService.revokeLoginChallenge(challengeToken(req));
+  setAuthCookie(res, token, remember);
+  clearLoginChallengeCookie(res);
   sendSuccess(res, { user }, "Logged in.");
 });
 
 export const resendLoginCode = asyncHandler(async (req, res) => {
-  await authService.resendLoginCode(req.body);
-  sendSuccess(res, null, "If that email has an account, we've sent a 6-digit code.");
+  const result = await authService.resendLoginCode(req.body, await loginChallenge(req));
+  await authService.revokeLoginChallenge(challengeToken(req));
+  setLoginChallengeCookie(res, result.challenge);
+  sendSuccess(res, result.status, "A new security code was sent.");
+});
+
+export const loginVerificationStatus = asyncHandler(async (req, res) => {
+  sendSuccess(res, await authService.getLoginVerificationStatus(await loginChallenge(req)));
 });
 
 export const verifyEmail = asyncHandler(async (req, res) => {
@@ -59,11 +76,17 @@ export const forgotPassword = asyncHandler(async (req, res) => {
 
 export const resetPassword = asyncHandler(async (req, res) => {
   await authService.resetPassword(req.body);
+  await authService.revokeLoginChallenge(challengeToken(req));
+  clearAuthCookie(res);
+  clearLoginChallengeCookie(res);
   sendSuccess(res, null, "Password updated. You can log in with your new password.");
 });
 
-export const logout = asyncHandler(async (_req, res) => {
+export const logout = asyncHandler(async (req, res) => {
+  await authService.logout(requestAuthToken(req));
+  await authService.revokeLoginChallenge(challengeToken(req));
   clearAuthCookie(res);
+  clearLoginChallengeCookie(res);
   sendSuccess(res, null, "Logged out.");
 });
 

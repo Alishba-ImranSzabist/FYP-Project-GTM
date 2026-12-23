@@ -47,22 +47,28 @@ function readFieldErrors(json) {
  * The backend's sendSuccess envelope is expected to return { data: ... }.
  * Error responses are read from the parsed `json` object.
  */
-export async function request(path, { method = "GET", body, headers = {} } = {}) {
+export async function request(path, { method = "GET", body, headers = {}, signal } = {}) {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const hasBody = body !== undefined;
+  const timeout = normalizedPath.startsWith('/ai-recommendations') && !signal ? AbortSignal.timeout(20000) : null;
+  const requestSignal = signal || timeout;
 
   let response;
+  let rawText;
   try {
     response = await fetch(`${API_URL}${normalizedPath}`, {
       method,
       credentials: "include",
+      signal: requestSignal,
       headers: {
         ...(hasBody ? { "Content-Type": "application/json" } : {}),
         ...headers,
       },
       body: hasBody ? JSON.stringify(body) : undefined,
     });
+    rawText = await response.text();
   } catch (error) {
+    if (timeout?.aborted || requestSignal?.reason?.name === 'TimeoutError') throw new ApiError('The request timed out. Please try again.', { status: 0 });
     throw new ApiError(
       error?.message
         ? "Cannot reach the server. Check that the backend is running and try again."
@@ -71,7 +77,6 @@ export async function request(path, { method = "GET", body, headers = {} } = {})
     );
   }
 
-  const rawText = await response.text();
   let json = {};
 
   if (rawText) {
@@ -146,7 +151,9 @@ export const recommendationApiService = {
   models: () => request("/ai-recommendations/models"),
   get: (recommendationId) => request(`/ai-recommendations/${encodeURIComponent(recommendationId)}`),
 
-  generate: ({ campaign, model, aiModel, recommendationStyle = "balanced", previousRecommendationId }) => {
+  generationStatus: (id) => request(`/ai-recommendations/generation/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(15000) }),
+
+  generate: ({ campaign, model, aiModel, recommendationStyle = "balanced", previousRecommendationId, requestId }) => {
     if (!campaign?.id) {
       return Promise.reject(new ApiError("Select a saved campaign first."));
     }
@@ -159,7 +166,9 @@ export const recommendationApiService = {
         geminiModel: aiModel,
         recommendationStyle,
         previousRecommendationId,
+        requestId,
       },
+      signal: AbortSignal.timeout(600000),
     });
   },
 

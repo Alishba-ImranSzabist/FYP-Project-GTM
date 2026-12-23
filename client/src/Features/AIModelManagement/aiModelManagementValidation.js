@@ -100,9 +100,9 @@ export function validateRecommendationSection(section, existingSections = []) {
   const title = String(section?.title || "").trim();
   const description = String(section?.description || "").trim();
 
-  if (title.length < 3) errors.title = "Enter a section name with at least 3 characters.";
+  if (title.length < 3 || !hasMeaningfulText(title)) errors.title = "Enter a meaningful section name with at least 3 characters.";
   if (title.length > 80) errors.title = "Section name cannot exceed 80 characters.";
-  if (description.length < 10) errors.description = "Enter a short description (at least 10 characters).";
+  if (description.length < 10 || !hasMeaningfulText(description, 5)) errors.description = "Enter a meaningful description (at least 10 characters).";
   if (description.length > 240) errors.description = "Description cannot exceed 240 characters.";
 
   const duplicate = existingSections.some(
@@ -112,3 +112,4 @@ export function validateRecommendationSection(section, existingSections = []) {
 
   return errors;
 }
+import { hasMeaningfulText } from '../../utils/wizardValidation.js';

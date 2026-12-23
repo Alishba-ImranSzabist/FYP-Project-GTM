@@ -78,6 +78,27 @@ export function parseJsonObject(rawText) {
   }
 }
 
+/** A provider must return substantive content for the enabled sections. */
+export function assertRecommendationContent(raw, enabledSections) {
+  const hasText = value => typeof value === 'string' && value.trim().length > 0;
+  const hasItem = (items, ...fields) => Array.isArray(items) && items.some(item => item && fields.every(field => hasText(item[field])));
+  const hasStrings = items => Array.isArray(items) && items.some(hasText);
+  const checks = {
+    audience: section => hasItem(section.items, 'title', 'description'),
+    channels: section => hasItem(section.items, 'title', 'purpose'),
+    budget: section => hasItem(section.allocations, 'label', 'purpose') && section.allocations.some(item => Number.isFinite(Number(item?.percentage)) && Number(item.percentage) > 0),
+    content: section => hasItem(section.pillars, 'title', 'hook'),
+    leadSignals: section => hasStrings(section.keywords) || hasStrings(section.businessSearchTerms) || hasItem(section.signals, 'title', 'description'),
+    schedule: section => hasText(section.duration) && (hasStrings(section.windows) || hasItem(section.weeks, 'title', 'detail')),
+  };
+  for (const { id } of enabledSections) {
+    const matches = array(raw.sections).filter(section => section?.id === id);
+    const section = matches[0];
+    const check = Object.hasOwn(checks, id) ? checks[id] : (value => hasText(value.content) || hasText(value.content?.recommendation) || hasStrings(value.content?.keyPoints) || hasText(value.recommendation));
+    if (matches.length !== 1 || !check(section)) throw new ApiError(502, `The AI provider returned incomplete content for ${id}.`);
+  }
+}
+
 function normalizeAudience(section, campaign) {
   const items = array(section.items).slice(0, 5).map((item) => ({
     title: text(item.title, "Relevant campaign audience"),
@@ -154,6 +175,16 @@ function normalizeBudget(section, raw, campaign) {
     });
   }
 
+  const totalPercentage = allocations.reduce((sum, item) => sum + item.percentage, 0);
+  if (totalPercentage > 0) {
+    let allocated = 0;
+    for (const [index, item] of allocations.entries()) {
+      const percentage = index === allocations.length - 1 ? 100 - allocated : Math.min(100 - allocated, Math.round(item.percentage / totalPercentage * 10000) / 100);
+      item.percentage = Math.round(percentage * 100) / 100;
+      item.amount = Math.round(((min + max) / 2) * item.percentage) / 100;
+      allocated += item.percentage;
+    }
+  }
   const pilotSpend = section.pilotSpend == null ? null : finiteNumber(section.pilotSpend);
   return {
     range: { min, max },

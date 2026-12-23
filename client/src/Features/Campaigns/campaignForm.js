@@ -122,14 +122,15 @@ export function isValidCampaignDate(value) {
 }
 
 export function minimumCampaignEndDate(startDate, today = campaignToday()) {
-  const earliestStart = isValidCampaignDate(startDate) && startDate > today ? startDate : today;
+  const earliestStart = isValidCampaignDate(startDate) ? startDate : today;
   const nextDay = new Date(`${earliestStart}T00:00:00.000Z`);
   nextDay.setUTCDate(nextDay.getUTCDate() + 1);
-  return nextDay.toISOString().split("T")[0].replace(/^\+0+/, "");
+  const minimum = nextDay.toISOString().split("T")[0].replace(/^\+0+/, "");
+  return minimum < today ? today : minimum;
 }
 
 /** Live checks only for fields with a value. Blank required fields are checked on Next/Launch. */
-export function validateBudgetAndDates(values, today = campaignToday()) {
+export function validateBudgetAndDates(values, today = campaignToday(), existingStartDate = '') {
   const errors = {};
 
   if (!values.budgetAiSuggested && values.budget !== "") {
@@ -144,7 +145,7 @@ export function validateBudgetAndDates(values, today = campaignToday()) {
   const validEnd = !values.endDate || isValidCampaignDate(values.endDate);
 
   if (!validStart) errors.startDate = "Enter a valid start date.";
-  else if (values.startDate && values.startDate < today) {
+  else if (values.startDate && values.startDate < today && values.startDate !== existingStartDate) {
     errors.startDate = "Start date cannot be in the past. Choose today or a future date.";
   }
 
@@ -185,9 +186,9 @@ function validateContent(field, value, strict) {
   }
 }
 
-function validateFields(fields, values, strict) {
+function validateFields(fields, values, strict, existingStartDate = '') {
   const errors = {};
-  const liveErrors = validateBudgetAndDates(values);
+  const liveErrors = validateBudgetAndDates(values, campaignToday(), existingStartDate);
   for (const field of fields) {
     const required = strict && isBlank(values[field]) ? REQUIRED_TO_LAUNCH[field] : undefined;
     const message = required || liveErrors[field]
@@ -201,14 +202,14 @@ function validateFields(fields, values, strict) {
 const ALL_FIELDS = STEPS.flatMap((step) => step.fields);
 
 /** "Next" button: the current step must be complete. */
-export const validateStep = (stepId, values) =>
-  validateFields(STEPS.find((s) => s.id === stepId).fields, values, true);
+export const validateStep = (stepId, values, existingStartDate) =>
+  validateFields(STEPS.find((s) => s.id === stepId).fields, values, true, existingStartDate);
 
 /** "Save as draft": only blocks invalid values. */
 export const validateDraft = (values) => validateFields(ALL_FIELDS, values, false);
 
 /** "Launch": everything is required. */
-export const validateLaunch = (values) => validateFields(ALL_FIELDS, values, true);
+export const validateLaunch = (values, existingStartDate) => validateFields(ALL_FIELDS, values, true, existingStartDate);
 
 /* ---------- Error helpers ---------- */
 

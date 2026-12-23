@@ -28,13 +28,19 @@ for (const scenario of ["first response", "part retry", "fallback"]) test(`gener
   }));
   t.mock.method(BusinessProfile, "findOne", () => ({ lean: async () => null }));
   const sectionIds = ["audience", "channels", "budget", "schedule"];
+  const sectionContent = {
+    audience: { id: 'audience', items: [{ title: 'Local retailers', description: 'Coffee buyers' }] },
+    channels: { id: 'channels', items: [{ title: 'Email', purpose: 'Retailer outreach' }] },
+    budget: { id: 'budget', allocations: [{ label: 'Email test', purpose: 'Test buyer interest', percentage: 100 }] },
+    schedule: { id: 'schedule', duration: 'One week', windows: ['Weekday mornings'] },
+  };
   t.mock.method(AIRecommendationConfig, "findOneAndUpdate", async () => ({
     aiModels: [{ id: qwen, provider: "openai-compatible", enabled: true }, { id: gemini, provider: "gemini", enabled: true }],
     sections: sectionIds.map((id, order) => ({ id, order, title: id, enabled: true })),
   }));
   const completion = {
     overview: { budgetMin: 1000, budgetMax: 2000 },
-    sections: sectionIds.map((id) => ({ id })),
+    sections: sectionIds.map(id => sectionContent[id]),
     assessment: { recommendation: "Plan", rationale: "Reason", validation: "Check" },
   };
   const qwenRequests = [];
@@ -48,7 +54,7 @@ for (const scenario of ["first response", "part retry", "fallback"]) test(`gener
       if (continuedPlan) assert.equal(continuedPlan.overview.budgetMax, 2000);
       if (correction) assert.match(correction, /schedule/);
       const omitSections = continuedPlan && (useFallback || (scenario === "part retry" && !correction));
-      const sections = omitSections ? [] : ids.map((id) => ({ id }));
+      const sections = omitSections ? [] : ids.map(id => sectionContent[id]);
       const content = JSON.stringify(continuedPlan ? { sections } : { ...completion, sections });
       return Response.json({ model: servedModel, choices: [{ message: { content } }] });
     }

@@ -5,23 +5,37 @@ import { request } from "../../AIRecommendations/Services/recommendationApi.serv
 import AIModelManagementLayout from "../components/AIModelManagementLayout";
 import ConfigPageHeader from "../components/ConfigPageHeader";
 import { ConfigPanel, FeedbackMessage } from "../components/ConfigControls";
+import useAuth from '../../Auth/Hooks/useAuth';
+import { adminAIConfigDraftService } from '../Services/adminAIConfigDraft.service';
 
 const path = "/ai-recommendations/admin/config";
 
 export default function AIPromptConfigurationPage() {
+  const { user } = useAuth();
+  const draftKey = `${user?.id || user?._id}:published-prompt`;
   const [config, setConfig] = useState(null);
   const [activeId, setActiveId] = useState("__global");
   const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let active = true;
     request(path)
-      .then(({ config }) => { if (active) setConfig(config); })
+      .then(({ config }) => {
+        if (!active) return;
+        if (!Array.isArray(config?.sections) || !Number.isSafeInteger(config.version)) throw new Error('Prompt configuration response was incomplete. Please retry.');
+        setConfig(config);
+        const saved = adminAIConfigDraftService.read(draftKey, {});
+        if (saved.version === config.version && (saved.activeId === '__global' || config.sections.some(section => section.id === saved.activeId))) {
+          setActiveId(saved.activeId);
+          setDraft(typeof saved.text === 'string' ? saved.text : null);
+        } else if (saved.version && saved.version !== config.version) setFeedback({ type: 'error', message: 'The published configuration changed. Reload settings before editing again.' });
+      })
       .catch((error) => { if (active) setFeedback({ type: "error", message: error.message }); });
     return () => { active = false; };
-  }, []);
+  }, [reload, draftKey]);
 
   const global = activeId === "__global";
   const section = config?.sections.find(({ id }) => id === activeId);
@@ -43,8 +57,10 @@ export default function AIPromptConfigurationPage() {
           })),
         },
       });
+      if (!Array.isArray(result?.config?.sections) || !Number.isSafeInteger(result.config.version)) throw new Error('Prompt save response was incomplete. Reload settings to confirm the published version.');
       setConfig(result.config);
       setDraft(null);
+      adminAIConfigDraftService.clear(draftKey);
       setFeedback({ type: "success", message: "Published. This guidance applies to new recommendations." });
     } catch (error) {
       setFeedback({ type: "error", message: error.message });
@@ -55,8 +71,9 @@ export default function AIPromptConfigurationPage() {
 
   return (
     <AIModelManagementLayout>
-      <ConfigPageHeader title="AI Prompt Configuration" description="Manage guidance used when Gemini generates recommendations." />
+      <ConfigPageHeader title="AI Prompt Configuration" description="Manage guidance used by enabled AI models when generating recommendations." />
       {feedback && <FeedbackMessage type={feedback.type}>{feedback.message}</FeedbackMessage>}
+      {feedback?.type === 'error' && <Button variant="outline" size="sm" disabled={saving} onClick={() => { adminAIConfigDraftService.clear(draftKey); setDraft(null); setActiveId('__global'); setFeedback(null); setReload(value => value + 1); }}>Reload settings</Button>}
       {config && (
         <div className="aimm-prompt-layout">
           <nav className="pnl-card aimm-prompt-nav" aria-label="Recommendation prompts">
@@ -67,7 +84,7 @@ export default function AIPromptConfigurationPage() {
                   key={id}
                   disabled={draft !== null}
                   className={`aimm-prompt-nav__item ${activeId === id ? "is-active" : ""}`}
-                  onClick={() => { setActiveId(id); setFeedback(null); }}
+                  onClick={() => { setActiveId(id); setFeedback(null); adminAIConfigDraftService.save(draftKey, { version: config.version, activeId: id, text: null }); }}
                 >
                   <FileText size={16} aria-hidden="true" /> <span>{title}</span>
                 </button>
@@ -87,12 +104,12 @@ export default function AIPromptConfigurationPage() {
                 value={draft ?? currentText}
                 maxLength={3000}
                 disabled={saving}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => { setDraft(event.target.value); adminAIConfigDraftService.save(draftKey, { version: config.version, activeId, text: event.target.value }); }}
               />
             </div>
             {draft !== null && (
               <div className="aimm-actions">
-                <Button variant="ghost" disabled={saving} onClick={() => setDraft(null)}>Cancel</Button>
+                <Button variant="ghost" disabled={saving} onClick={() => { setDraft(null); adminAIConfigDraftService.clear(draftKey); }}>Cancel</Button>
                 <Button variant="accent" icon={Save} loading={saving} disabled={saving || (!global && draft.trim().length < 10)} onClick={publish}>Publish prompt</Button>
               </div>
             )}

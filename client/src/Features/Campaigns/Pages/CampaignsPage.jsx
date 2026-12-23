@@ -6,6 +6,7 @@ import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import FormAlert from "../../Auth/components/FormAlert";
 import useAuth from "../../Auth/Hooks/useAuth";
 import PanelShell from "../../Panel/components/PanelShell";
+import DashboardBackLink from "../../Dashboard/components/DashboardBackLink";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import CampaignCard from "../components/CampaignCard";
 import CampaignTabs from "../components/CampaignTabs";
@@ -26,7 +27,7 @@ export default function CampaignsPage() {
   const [syncWarning] = useState(location.state?.syncWarning || "");
   useEffect(() => {
     if (location.state?.notice || location.state?.syncWarning) {
-      navigate(location.pathname, { replace: true, state: null });
+      navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
     }
   }, [location, navigate]);
 
@@ -40,6 +41,7 @@ export default function CampaignsPage() {
 
   return (
     <PanelShell config={config} user={user} onLogout={handleLogout}>
+      <DashboardBackLink />
       <div className="pnl__head">
         <div className="pnl__head-text">
           <h1>Campaigns</h1>
@@ -52,6 +54,7 @@ export default function CampaignsPage() {
 
       <FormAlert tone="success" message={list.notice} />
       <FormAlert message={list.error || syncWarning} />
+      {list.loadFailed && <Button variant="outline" size="sm" onClick={list.retry}>Retry</Button>}
 
       <CampaignTabs active={list.filter} counts={list.counts} onChange={list.changeFilter} />
 
@@ -64,7 +67,7 @@ export default function CampaignsPage() {
             </div>
           ))}
         </div>
-      ) : list.campaigns.length === 0 ? (
+      ) : list.loadFailed ? null : list.campaigns.length === 0 ? (
         <section className="pnl-card cmp-empty">
           <span className="cmp-empty__icon">
             <Megaphone size={22} aria-hidden="true" />

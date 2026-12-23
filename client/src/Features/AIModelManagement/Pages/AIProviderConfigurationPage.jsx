@@ -7,7 +7,7 @@ export default function AIProviderConfigurationPage() {
     <AIModelManagementLayout>
       <ConfigPageHeader
         title="AI Provider Configuration"
-        description="Google Gemini uses the API credentials and model settings configured on the server."
+        description="Gemini and Qwen use the API credentials and model settings configured on the server."
       />
       <ActiveModelSettings />
     </AIModelManagementLayout>

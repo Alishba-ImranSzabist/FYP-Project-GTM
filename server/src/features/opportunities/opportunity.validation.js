@@ -50,6 +50,8 @@ export const latestRunQuerySchema = z.object({
   serviceId: objectId.optional(),
 }).strict();
 
+export const historyQuerySchema = z.object({ page: z.coerce.number().int().min(1).max(10000).default(1) }).strict();
+
 export const saveResultSchema = z.object({
   saved: z.boolean(),
 }).strict();

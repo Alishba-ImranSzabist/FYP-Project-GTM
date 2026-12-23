@@ -1,17 +1,29 @@
 import crypto from "node:crypto";
 import { env } from "../../config/env.js";
 import { ApiError } from "../../utils/ApiError.js";
-import { generateToken } from "../../utils/generateToken.js";
-import { USER_ROLES } from "../users/user.model.js";
+import { generateLoginChallenge, generateToken, tokenHash, verifyLoginChallenge, verifyToken } from "../../utils/generateToken.js";
+import { User, USER_ROLES } from "../users/user.model.js";
 import * as userService from "../users/user.service.js";
 import { issueOtp, verifyOtp, OTP_PURPOSES } from "./otp.service.js";
 import { Otp } from "./otp.model.js";
+import { RevokedSession } from "./revokedSession.model.js";
 
 const safeEqual = (a, b) => {
   const ha = crypto.createHash("sha256").update(a).digest();
   const hb = crypto.createHash("sha256").update(b).digest();
   return crypto.timingSafeEqual(ha, hb);
 };
+
+const versionFilter = (user) => (user.authVersion ?? 0) === 0 ? { $in: [0, null] } : user.authVersion;
+
+async function saveCurrentUser(user) {
+  user.$where = { isActive: true, email: user.email, authVersion: versionFilter(user) };
+  try { await user.save({ validateBeforeSave: false }); }
+  catch (error) {
+    if (error.name === "DocumentNotFoundError") throw ApiError.conflict("Your account changed. Please try again.");
+    throw error;
+  }
+}
 
 export async function register(data) {
   if (data.role === USER_ROLES.ADMIN) {
@@ -43,10 +55,10 @@ export async function register(data) {
     console.error("Signup OTP email failed:", err.message);
   }
 
-  return { user: user.toPublic(), token: generateToken(user._id), verificationEmailSent };
+  return { user: user.toPublic(), token: generateToken(user._id, user.authVersion), verificationEmailSent };
 }
 
-export async function login({ email, password, deviceId }) {
+export async function login({ email, password, deviceId, remember = true }) {
   const user = await userService.findByEmail(email, { withPassword: true, withTrustedDevices: true });
 
   // same message for "no such user" and "wrong password" so attackers cannot probe for emails
@@ -59,7 +71,7 @@ export async function login({ email, password, deviceId }) {
   // password to correct a typo. The normal API middleware still blocks access
   // to all workspace data until email verification is completed.
   if (!user.isEmailVerified) {
-    return { user: user.toPublic(), token: generateToken(user._id) };
+    return { user: user.toPublic(), token: generateToken(user._id, user.authVersion), remember };
   }
 
   // Unknown browser/system → email a security code before opening the session.
@@ -71,62 +83,73 @@ export async function login({ email, password, deviceId }) {
       // 429 = resend cooldown; a code was already sent moments ago, so continue.
       if (err.statusCode !== 429) throw err;
     }
-    return { requiresVerification: true };
+    return { requiresVerification: true, challenge: generateLoginChallenge(user, deviceId, remember) };
   }
   trustedEntry.lastSeenAt = new Date(); // refresh "last used" on the trusted device
 
   user.lastLoginAt = new Date();
-  await user.save({ validateBeforeSave: false });
+  await saveCurrentUser(user);
 
-  return { user: user.toPublic(), token: generateToken(user._id) };
+  return { user: user.toPublic(), token: generateToken(user._id, user.authVersion), remember };
+}
+
+async function loginChallengeUser(challenge, email = challenge?.email) {
+  if (!challenge || challenge.email !== email) throw ApiError.unauthorized("Start login again to request a new security code.");
+  const user = await userService.findByEmail(email);
+  if (!user?.isActive || !user.isEmailVerified || String(user._id) !== challenge.sub ||
+    (user.authVersion ?? 0) !== (challenge.authVersion ?? 0)) {
+    throw ApiError.unauthorized("Start login again to request a new security code.");
+  }
+  return user;
 }
 
 /** Second step of login from an unknown device: check the emailed code, trust the device. */
-export async function verifyLogin({ email, code, deviceId }) {
-  const user = await userService.findByEmail(email);
-  if (!user || !user.isActive) throw ApiError.unauthorized("Incorrect email or password.");
+export async function verifyLogin({ email, code, deviceId }, challenge) {
+  const user = await loginChallengeUser(challenge, email);
+  if ((deviceId || null) !== challenge.deviceId) throw ApiError.unauthorized("Start login again from this device.");
 
   await verifyOtp(email, OTP_PURPOSES.LOGIN_VERIFY, code); // throws on wrong/expired/locked code
 
-  if (deviceId) await userService.trustDevice(user._id, deviceId); // next login from here is seamless
+  if (deviceId) await userService.trustDevice(user._id, deviceId, user.authVersion ?? 0); // next login from here is seamless
 
   user.lastLoginAt = new Date();
-  await user.save({ validateBeforeSave: false });
+  await saveCurrentUser(user);
 
-  return { user: user.toPublic(), token: generateToken(user._id) };
+  return { user: user.toPublic(), token: generateToken(user._id, user.authVersion), remember: challenge.remember };
 }
 
 /** "Resend the login code" on the verify-login screen (respects the 60s cooldown). */
-export async function resendLoginCode({ email }) {
-  const user = await userService.findByEmail(email);
-  if (!user) return; // don't reveal which emails exist
-  try {
-    await issueOtp(email, OTP_PURPOSES.LOGIN_VERIFY);
-  } catch (err) {
-    if (err.statusCode !== 429) throw err; // cooldown → a code is already on its way
-  }
+export async function resendLoginCode({ email }, challenge) {
+  const user = await loginChallengeUser(challenge, email);
+  await issueOtp(email, OTP_PURPOSES.LOGIN_VERIFY);
+  return { challenge: generateLoginChallenge(user, challenge.deviceId, challenge.remember), status: await getOtpStatus(email, OTP_PURPOSES.LOGIN_VERIFY) };
 }
 
 /** GET /api/auth/verification-status — source of truth for OTP cooldown. */
+async function getOtpStatus(email, purpose) {
+  const otp = await Otp.findOne({ email, purpose })
+    .select("lastSentAt expiresAt attempts")
+    .lean();
+  const deadline = otp?.lastSentAt ? otp.lastSentAt.getTime() + env.otp.cooldownSeconds * 1000 : 0;
+  return {
+    email,
+    resendAvailableAt: deadline ? new Date(deadline).toISOString() : null,
+    resendAfterSeconds: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)),
+    hasActiveCode: Boolean(otp?.expiresAt?.getTime() > Date.now() && otp.attempts < env.otp.maxAttempts),
+    expiresAt: otp?.expiresAt?.toISOString() ?? null,
+  };
+}
+
+export async function getLoginVerificationStatus(challenge) {
+  const user = await loginChallengeUser(challenge);
+  return getOtpStatus(user.email, OTP_PURPOSES.LOGIN_VERIFY);
+}
+
 export async function getVerificationStatus(user) {
   if (user.isEmailVerified) {
     return { email: user.email, isEmailVerified: true, resendAvailableAt: null, resendAfterSeconds: 0, hasActiveCode: false };
   }
-  const otp = await Otp.findOne({ email: user.email, purpose: OTP_PURPOSES.VERIFY_EMAIL })
-    .select("lastSentAt expiresAt")
-    .lean();
-  const active = Boolean(otp && otp.expiresAt && otp.expiresAt.getTime() > Date.now());
-  return {
-    email: user.email,
-    isEmailVerified: false,
-    resendAvailableAt: active && otp.lastSentAt
-      ? new Date(otp.lastSentAt.getTime() + env.otp.cooldownSeconds * 1000).toISOString()
-      : null,
-    resendAfterSeconds: active && otp.lastSentAt
-      ? Math.max(0, Math.ceil((otp.lastSentAt.getTime() + env.otp.cooldownSeconds * 1000 - Date.now()) / 1000))
-      : 0,
-    hasActiveCode: active,
-  };
+  return { ...await getOtpStatus(user.email, OTP_PURPOSES.VERIFY_EMAIL), isEmailVerified: false };
 }
 
 /** OTP must belong to the currently authenticated account. */
@@ -135,10 +158,12 @@ export async function verifyEmail(user, { email, code, deviceId }) {
   if (user.isEmailVerified) return user;
 
   await verifyOtp(user.email, OTP_PURPOSES.VERIFY_EMAIL, code);
-  user.isEmailVerified = true;
-  await user.save({ validateBeforeSave: false });
-  if (deviceId) await userService.trustDevice(user._id, deviceId);
-  return user;
+  const verified = await User.findOneAndUpdate({ _id: user._id, email, isEmailVerified: false, isActive: true,
+    authVersion: versionFilter(user) },
+    { $set: { isEmailVerified: true } }, { returnDocument: "after" });
+  if (!verified) throw ApiError.conflict("Your account changed. Refresh and try again.");
+  if (deviceId) await userService.trustDevice(verified._id, deviceId, verified.authVersion ?? 0);
+  return verified;
 }
 
 /** Resend only for the authenticated user's own unverified address. */
@@ -154,20 +179,65 @@ export async function resendVerification(user) {
  */
 export async function forgotPassword({ email }) {
   const user = await userService.findByEmail(email);
-  if (!user) return;
-
-  await issueOtp(email, OTP_PURPOSES.RESET_PASSWORD);
+  if (!user?.isActive) return;
+  try {
+    await issueOtp(email, OTP_PURPOSES.RESET_PASSWORD);
+  } catch (error) {
+    if (error.statusCode !== 429) console.error("Reset code request failed:", error.message);
+  }
 }
 
 /** POST /api/auth/reset-password — check the code, set the new password. */
 export async function resetPassword({ email, code, newPassword }) {
   const user = await userService.findByEmail(email, { withPassword: true });
-  if (!user) throw ApiError.badRequest("Invalid or expired code.");
+  if (!user?.isActive) throw ApiError.badRequest("Invalid or expired code.");
 
   await verifyOtp(email, OTP_PURPOSES.RESET_PASSWORD, code);
 
+  const expectedVersion = versionFilter(user);
   user.password = newPassword; // pre-save hook re-hashes it
-  await user.save();
+  user.$inc("authVersion", 1);
+  user.trustedDevices = [];
+  user.$where = { isActive: true, email, authVersion: expectedVersion };
+  try { await user.save({ validateBeforeSave: false }); }
+  catch (error) {
+    if (error.name === "DocumentNotFoundError") throw ApiError.conflict("Your account changed. Request a new reset code.");
+    throw error;
+  }
+  await Otp.deleteMany({ email, purpose: OTP_PURPOSES.LOGIN_VERIFY });
+}
+
+async function revokeToken(token, payload) {
+  const hash = tokenHash(token);
+  try {
+    await RevokedSession.updateOne({ tokenHash: hash }, { $setOnInsert: {
+      tokenHash: hash, expiresAt: new Date(payload.exp * 1000),
+    } }, { upsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+  }
+}
+
+export async function readLoginChallenge(token) {
+  let payload;
+  try { payload = verifyLoginChallenge(token); }
+  catch { throw ApiError.unauthorized("Start login again to request a new security code."); }
+  if (await RevokedSession.exists({ tokenHash: tokenHash(token) })) throw ApiError.unauthorized("Start login again to request a new security code.");
+  return payload;
+}
+
+export async function revokeLoginChallenge(token) {
+  if (!token) return;
+  let payload;
+  try { payload = verifyLoginChallenge(token); } catch { return; }
+  await revokeToken(token, payload);
+}
+
+export async function logout(token) {
+  if (!token) return;
+  let payload;
+  try { payload = verifyToken(token); } catch { return; }
+  await revokeToken(token, payload);
 }
 
 /** Edit only the unverified account. Saving an address is not a resend click. */
@@ -185,13 +255,14 @@ export async function changeVerificationEmail(user, rawEmail) {
   if (existing) throw ApiError.conflict("This email is already registered.", { email: "Email already registered." });
 
   const oldEmail = user.email;
-  user.email = email;
   try {
-    await user.save();
+    user = await User.findOneAndUpdate({ _id: user._id, email: oldEmail, isEmailVerified: false, isActive: true, authVersion: versionFilter(user) },
+      { $set: { email } }, { returnDocument: "after", runValidators: true });
   } catch (err) {
     if (err.code === 11000) throw ApiError.conflict("This email is already registered.");
     throw err;
   }
+  if (!user) throw ApiError.conflict("Your account changed. Refresh and try again.");
   // Old address can no longer verify this account.
   await Otp.deleteMany({ email: oldEmail, purpose: OTP_PURPOSES.VERIFY_EMAIL });
 

@@ -5,7 +5,7 @@ import { ROUTES } from "../../../constants/routes";
 import "../Auth.css";
 
 /** Split-screen shell used by Login and Signup. */
-export default function AuthLayout({ children }) {
+export default function AuthLayout({ children, backTo = ROUTES.home, backLabel = "Back to home" }) {
   return (
     <div className="auth">
       <aside className="auth__panel">
@@ -29,8 +29,8 @@ export default function AuthLayout({ children }) {
       </aside>
 
       <main className="auth__main">
-        <Link to={ROUTES.home} className="auth__back">
-          <ArrowLeft size={16} /> Back to home
+        <Link to={backTo} className="auth__back">
+          <ArrowLeft size={16} /> {backLabel}
         </Link>
 
         <div className="auth__brand-mobile">

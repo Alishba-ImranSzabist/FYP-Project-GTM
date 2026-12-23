@@ -2,13 +2,16 @@
 
 export function otpEmail({ code, ttlMinutes, purpose }) {
   const isReset = purpose === "reset_password";
-  const heading = isReset ? "Reset your password" : "Verify your email address";
+  const isLogin = purpose === "login_verify";
+  const heading = isReset ? "Reset your password" : isLogin ? "Confirm your login" : "Verify your email address";
   const lead = isReset
     ? "We received a request to reset the password for your GTM account. Enter this code to continue:"
-    : "Thanks for signing up for GTM! Enter this code to verify your email address:";
+    : isLogin ? "A login was requested from a new device. Enter this code to continue:"
+      : "Thanks for signing up for GTM! Enter this code to verify your email address:";
   const ignore = isReset
     ? "If you didn't request a password reset, you can safely ignore this email — your password stays unchanged."
-    : "If you didn't create a GTM account, you can safely ignore this email.";
+    : isLogin ? "If you didn't request this login, do not share the code."
+      : "If you didn't create a GTM account, you can safely ignore this email.";
 
   const text = `${heading}\n\n${lead}\n\n${code}\n\nThis code expires in ${ttlMinutes} minutes.\n${ignore}`;
 
@@ -20,5 +23,5 @@ export function otpEmail({ code, ttlMinutes, purpose }) {
         <p style="color:#6b7280;font-size:14px">This code expires in ${ttlMinutes} minutes. Didn't request this? ${ignore}</p>
       </div>`;
 
-  return { subject: `${code} is your GTM ${isReset ? "password reset" : "verification"} code`, text, html };
+  return { subject: `${code} is your GTM ${isReset ? "password reset" : isLogin ? "login" : "verification"} code`, text, html };
 }

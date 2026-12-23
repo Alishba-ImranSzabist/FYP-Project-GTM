@@ -47,7 +47,7 @@ export default function StepBudget({ form }) {
         <FormField
           label="Start date *"
           name="startDate"
-          min={today}
+          min={form.existingStartDate && form.existingStartDate < today ? form.existingStartDate : today}
           type="date"
           value={values.startDate}
           onChange={handleChange}

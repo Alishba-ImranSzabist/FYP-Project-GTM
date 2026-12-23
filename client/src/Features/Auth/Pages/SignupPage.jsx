@@ -10,18 +10,10 @@ import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import useAuth from "../Hooks/useAuth";
 import useAuthForm from "../Hooks/useAuthForm";
 import { authService } from "../Services/auth.service";
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const GMAIL_TYPOS_RE = /^(?:\d+gmail\.com|gmal\.com|gmial\.com|gamil\.com|gmai\.com|gmail\.co|gmail\.con)$/;
-
-function emailValidationMessage(raw) {
-  const value = raw.trim().toLowerCase();
-  if (value.length > 254 || !EMAIL_RE.test(value)) return "Enter a valid email address.";
-  if (GMAIL_TYPOS_RE.test(value.split("@")[1] || "")) {
-    return "This looks like a Gmail typo. Did you mean @gmail.com?";
-  }
-  return "";
-}
+import { companyNameValidationMessage, emailValidationMessage, fullNameValidationMessage, PASSWORD_HINT, passwordValidationMessage } from "../Services/authValidation";
+import { clearSignupDrafts, readSignupDraft, saveSignupDraft } from "../Services/signupSession";
+import SessionRecovery from "../components/SessionRecovery";
+import { clearCorrectionDraft, readCorrectionDraft, saveCorrectionDraft } from "../Services/authFlowSession";
 
 const ALL_ROLES = [
   { value: USER_ROLES.business, icon: Briefcase, title: "Business", description: "Find customers and grow revenue", label: "Business account" },
@@ -30,40 +22,55 @@ const ALL_ROLES = [
 ];
 
 export default function SignupPage() {
-  const { register, user, updateUser, isAuthenticated, loading } = useAuth();
+  const { search } = useLocation();
+  return <SignupFlow key={search} search={search} />;
+}
+
+function SignupFlow({ search }) {
+  const { register, user, updateUser, isAuthenticated, loading, sessionError } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
-  const params = new URLSearchParams(location.search);
+  const params = new URLSearchParams(search);
   // Unlike location.state, URL query parameters survive refresh and direct visits.
   const correctionRequested = params.get("correct-email") === "1";
   const showAdmin = params.has("admin");
   const roles = ALL_ROLES.filter((roleOption) => showAdmin || roleOption.value !== USER_ROLES.admin);
 
-  const [role, setRole] = useState(null);
+  const selected = roles.find((item) => item.value === params.get("role"));
+  const role = selected?.value;
+  const rolePickerParams = new URLSearchParams(params);
+  rolePickerParams.delete("role");
+  const rolePickerUrl = { pathname: ROUTES.signup, search: rolePickerParams.toString() };
+
+  function selectRole(value) {
+    const nextParams = new URLSearchParams(rolePickerParams);
+    nextParams.set("role", value);
+    navigate({ pathname: ROUTES.signup, search: nextParams.toString() });
+  }
+
   const [correctedEmail, setCorrectedEmail] = useState("");
   const [correctionError, setCorrectionError] = useState("");
   const [correctionBusy, setCorrectionBusy] = useState(false);
-  const selected = roles.find((item) => item.value === role);
   const isAdmin = role === USER_ROLES.admin;
 
   useEffect(() => {
-    if (correctionRequested && user?.email) setCorrectedEmail(user.email);
-  }, [correctionRequested, user?.email]);
+    if (correctionRequested && user?.email) setCorrectedEmail(readCorrectionDraft(user));
+  }, [correctionRequested, user?.id, user?.email]);
 
   const form = useAuthForm({
-    initialValues: { fullName: "", companyName: "", email: "", password: "", adminInviteCode: "" },
+    initialValues: () => readSignupDraft(role),
+    validateOnBlur: true,
     validate: (v) => {
       const errors = {};
-      if (v.fullName.trim().length < 2) errors.fullName = "Enter your full name.";
-      if (v.fullName.trim().length > 80) errors.fullName = "Name is too long.";
-      if (!isAdmin && v.companyName.trim().length < 2) errors.companyName = "Enter your company name.";
-      if (v.companyName.trim().length > 120) errors.companyName = "Company name is too long.";
-      const emailError = emailValidationMessage(v.email);
+      const nameError = fullNameValidationMessage(v.fullName);
+      if (nameError) errors.fullName = nameError;
+      if (!isAdmin) {
+        const companyError = companyNameValidationMessage(v.companyName);
+        if (companyError) errors.companyName = companyError;
+      }
+      const emailError = emailValidationMessage(v.email, true);
       if (emailError) errors.email = emailError;
-      if (v.password.length < 8) errors.password = "Use at least 8 characters.";
-      else if (v.password.length > 72) errors.password = "Password is too long.";
-      else if (!/[A-Za-z]/.test(v.password) || !/\d/.test(v.password))
-        errors.password = "Include at least one letter and one number.";
+      const passwordError = passwordValidationMessage(v.password);
+      if (passwordError) errors.password = passwordError;
       if (isAdmin && !v.adminInviteCode.trim()) errors.adminInviteCode = "An admin invite code is required.";
       return errors;
     },
@@ -77,6 +84,7 @@ export default function SignupPage() {
         password: v.password,
         adminInviteCode: isAdmin ? v.adminInviteCode.trim() : undefined,
       });
+      clearSignupDrafts();
       navigate(ROUTES.verifyEmail, {
         replace: true,
         state: { deliveryFailed: data.verificationEmailSent === false },
@@ -84,12 +92,22 @@ export default function SignupPage() {
     },
   });
 
+  const { fullName, companyName, email } = form.values;
+  useEffect(() => {
+    if (loading) return;
+    if (isAuthenticated) {
+      clearSignupDrafts();
+    } else if (role && !correctionRequested) {
+      saveSignupDraft(role, { fullName, companyName, email });
+    }
+  }, [role, correctionRequested, isAuthenticated, loading, fullName, companyName, email]);
+
   async function submitCorrectedEmail(event) {
     event.preventDefault();
     if (correctionBusy) return;
     setCorrectionError("");
     const normalized = correctedEmail.trim().toLowerCase();
-    const validation = emailValidationMessage(normalized);
+    const validation = emailValidationMessage(normalized, true);
     if (validation) { setCorrectionError(validation); return; }
     if (normalized === user?.email) {
       setCorrectionError("Enter a different address, or return to verification.");
@@ -99,6 +117,7 @@ export default function SignupPage() {
     setCorrectionBusy(true);
     try {
       const result = await authService.changeVerificationEmail(normalized);
+      clearCorrectionDraft();
       updateUser(result.user);
       navigate(ROUTES.verifyEmail, {
         replace: true,
@@ -114,11 +133,12 @@ export default function SignupPage() {
   if (loading) return null;
 
   if (correctionRequested) {
+    if (sessionError) return <SessionRecovery />;
     if (!user) return <Navigate to={ROUTES.login} replace />;
     if (user.isEmailVerified) return <Navigate to={ROUTES.dashboard} replace />;
 
     return (
-      <AuthLayout>
+        <AuthLayout backTo={ROUTES.verifyEmail} backLabel="Back to verification">
         <form className="auth-form" onSubmit={submitCorrectedEmail} noValidate>
           <header className="auth-form__head">
             <span className="auth-form__eyebrow">Get started</span>
@@ -150,7 +170,11 @@ export default function SignupPage() {
             placeholder="yourname@gmail.com or yourname@company.com"
             autoComplete="email"
             value={correctedEmail}
-            onChange={(event) => { setCorrectedEmail(event.target.value); setCorrectionError(""); }}
+            onChange={(event) => {
+              setCorrectedEmail(event.target.value);
+              saveCorrectionDraft(user, event.target.value);
+              setCorrectionError("");
+            }}
             error={correctionError}
             required
           />
@@ -171,7 +195,10 @@ export default function SignupPage() {
   }
 
   return (
-    <AuthLayout>
+    <AuthLayout
+      backTo={selected ? rolePickerUrl : ROUTES.home}
+      backLabel={selected ? "Back to account types" : "Back to home"}
+    >
       {!selected ? (
         <div className="auth-form">
           <header className="auth-form__head">
@@ -181,7 +208,7 @@ export default function SignupPage() {
           </header>
           <div className="role-list">
             {roles.map((item) => (
-              <RoleCard key={item.value} {...item} onSelect={() => setRole(item.value)} />
+              <RoleCard key={item.value} {...item} onSelect={() => selectRole(item.value)} />
             ))}
           </div>
           <p className="auth-form__switch">
@@ -198,37 +225,37 @@ export default function SignupPage() {
           <div className="role-chip">
             <span className="role-chip__icon"><selected.icon size={18} /></span>
             <strong>{selected.label}</strong>
-            <button type="button" onClick={() => setRole(null)}>Change</button>
+            <button type="button" onClick={() => navigate(rolePickerUrl)}>Change</button>
           </div>
           <FormAlert message={form.formError} />
           <FormField
             label="Full name" name="fullName" icon={User} placeholder="Alex Morgan"
             autoComplete="name" value={form.values.fullName}
-            onChange={form.handleChange} error={form.errors.fullName}
+            onChange={form.handleChange} onBlur={form.handleBlur} error={form.errors.fullName} required
           />
           {!isAdmin && (
             <FormField
               label="Company name" name="companyName" icon={Building2} placeholder="Northstar Growth"
               autoComplete="organization" value={form.values.companyName}
-              onChange={form.handleChange} error={form.errors.companyName}
+              onChange={form.handleChange} onBlur={form.handleBlur} error={form.errors.companyName} required
             />
           )}
           <FormField
             label="Work email" name="email" type="email" icon={Mail} placeholder="alex@company.com"
             autoComplete="email" value={form.values.email}
-            onChange={form.handleChange} error={form.errors.email}
+            onChange={form.handleChange} onBlur={form.handleBlur} error={form.errors.email} required
           />
           <FormField
             label="Password" name="password" type="password" icon={Lock} placeholder="At least 8 characters"
             autoComplete="new-password" value={form.values.password}
-            onChange={form.handleChange} error={form.errors.password}
-            hint="Use 8+ characters with a letter and a number."
+            onChange={form.handleChange} onBlur={form.handleBlur} error={form.errors.password} required
+            hint={PASSWORD_HINT}
           />
           {isAdmin && (
             <FormField
               label="Admin invite code" name="adminInviteCode" icon={KeyRound}
               placeholder="Provided by the platform owner" value={form.values.adminInviteCode}
-              onChange={form.handleChange} error={form.errors.adminInviteCode}
+              onChange={form.handleChange} onBlur={form.handleBlur} error={form.errors.adminInviteCode} required
             />
           )}
           <Button type="submit" size="lg" fullWidth arrow loading={form.submitting}>Create workspace</Button>

@@ -1,5 +1,6 @@
 import { Briefcase, Building2 } from "lucide-react";
-import { USER_ROLES } from "../../constants/routes";
+import { USER_ROLES } from "../../constants/routes.js";
+import { companyNameValidationMessage } from "../Auth/Services/authValidation.js";
 
 /**
  * Role-specific profile setup config (business → BusinessProfile,
@@ -19,9 +20,31 @@ export const PROFILE_LIMITS = Object.freeze({
   portfolio: 10,
 });
 
-const URL_RE = /^https?:\/\/\S+$/i;
-
 const len = (value) => (value ?? "").trim().length;
+
+function validText(value, multiline = true) {
+  const controls = multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u : /\p{Cc}/u;
+  return !controls.test(value) && /\p{L}/u.test(value);
+}
+
+export function skillValidationMessage(raw) {
+  const value = raw.trim();
+  if (!value) return "Skills cannot be empty.";
+  if (value.length > PROFILE_LIMITS.skill) return `A skill cannot exceed ${PROFILE_LIMITS.skill} characters.`;
+  if (!validText(value, false)) return "Enter a valid skill containing a letter.";
+  return "";
+}
+
+export function validPortfolioLink(value) {
+  if (value.length > PROFILE_LIMITS.portfolioLink || !/^https?:\/\/[^/\s]\S*$/i.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname) && !url.username && !url.password;
+  } catch { return false; }
+}
+
+const linkKey = (link) => validPortfolioLink(link) ? new URL(link).href : link;
+const dedupeLinks = (links) => [...new Map(links.map((link) => [linkKey(link), link])).values()];
 
 const dedupeSkills = (list) => {
   const seen = new Set();
@@ -112,12 +135,16 @@ const business = {
     if (name.length < 2) e.businessName = "Enter your business name (2+ characters).";
     else if (name.length > PROFILE_LIMITS.businessName)
       e.businessName = `Business name is too long — max ${PROFILE_LIMITS.businessName} characters.`;
+    else if (companyNameValidationMessage(name)) e.businessName = "Enter a valid business name with letters, numbers and standard punctuation.";
     if (len(values.industry) > PROFILE_LIMITS.industry)
       e.industry = `Industry is too long — max ${PROFILE_LIMITS.industry} characters.`;
+    else if (len(values.industry) && !validText(values.industry.trim(), false)) e.industry = "Enter meaningful text for industry.";
     if (len(values.productDescription) > PROFILE_LIMITS.productDescription)
       e.productDescription = `Keep this under ${PROFILE_LIMITS.productDescription.toLocaleString()} characters.`;
+    else if (len(values.productDescription) && !validText(values.productDescription.trim())) e.productDescription = "Enter meaningful text for product description.";
     if (len(values.targetMarket) > PROFILE_LIMITS.targetMarket)
       e.targetMarket = `Keep this under ${PROFILE_LIMITS.targetMarket} characters.`;
+    else if (len(values.targetMarket) && !validText(values.targetMarket.trim())) e.targetMarket = "Enter meaningful text for target market.";
     return e;
   },
   toPayload(values) {
@@ -166,7 +193,7 @@ const provider = {
   editTitle: "Service provider profile",
   editIntro:
     "Add your skills, experience and best work so the right businesses can find and trust you.",
-  empty: { skills: [], experience: "", portfolio: [] },
+  empty: { skills: [], skillDraft: "", experience: "", portfolio: [] },
   sections: [
     {
       id: "skills",
@@ -209,31 +236,31 @@ const provider = {
           label: "Portfolio links",
           type: "urls",
           placeholder: "https://yoursite.com/work",
-          hint: `Optional · up to ${PROFILE_LIMITS.portfolio} links, must start with https://.`,
+          hint: `Optional · up to ${PROFILE_LIMITS.portfolio} links, must start with http:// or https://.`,
         },
       ],
     },
   ],
   validate(values) {
     const e = {};
-    if (values.skills.some((s) => !s.trim())) e.skills = "Skills cannot be empty.";
-    else if (values.skills.some((s) => s.trim().length > PROFILE_LIMITS.skill))
-      e.skills = `A skill cannot exceed ${PROFILE_LIMITS.skill} characters.`;
+    const invalidSkill = values.skills.map(skillValidationMessage).find(Boolean);
+    if (invalidSkill) e.skills = invalidSkill;
     else if (values.skills.length > PROFILE_LIMITS.skills)
       e.skills = `You can add up to ${PROFILE_LIMITS.skills} skills.`;
+    else if (dedupeSkills(values.skills.map((skill) => skill.trim())).length !== values.skills.length) e.skills = "Remove duplicate skills.";
+    if (values.skillDraft?.trim()) e.skillDraft = skillValidationMessage(values.skillDraft) || "Add this skill or clear it before saving.";
 
     if (len(values.experience) > PROFILE_LIMITS.experience)
       e.experience = `Keep this under ${PROFILE_LIMITS.experience} characters.`;
+    else if (len(values.experience) && !validText(values.experience.trim())) e.experience = "Enter meaningful text for experience.";
 
-    const links = values.portfolio.map((l) => l.trim()).filter(Boolean);
+    const links = values.portfolio.map((l) => l.trim());
     if (links.length > PROFILE_LIMITS.portfolio)
       e.portfolio = `You can add up to ${PROFILE_LIMITS.portfolio} links.`;
     else {
-      const bad = links.find(
-        (l) => !URL_RE.test(l) || l.length > PROFILE_LIMITS.portfolioLink
-      );
-      if (bad)
-        e.portfolio = `“${bad.length > 40 ? `${bad.slice(0, 40)}…` : bad}” is not a valid link — must start with http:// or https://.`;
+      const badIndex = links.findIndex((link) => !validPortfolioLink(link));
+      if (badIndex >= 0) e.portfolio = `Portfolio link ${badIndex + 1} must be a valid http:// or https:// URL. Fill or remove the row.`;
+      else if (dedupeLinks(links).length !== links.length) e.portfolio = "Remove duplicate portfolio links.";
     }
     return e;
   },
@@ -246,9 +273,10 @@ const provider = {
   },
   fromProfile(profile) {
     return {
-      skills: [...(profile?.skills || [])],
+      skills: dedupeSkills([...(profile?.skills || [])]),
+      skillDraft: "",
       experience: profile?.experience || "",
-      portfolio: [...(profile?.portfolio || [])],
+      portfolio: dedupeLinks([...(profile?.portfolio || [])]),
     };
   },
   profileCompletion(profile) {
@@ -272,4 +300,17 @@ export const ROLE_PROFILE_CONFIG = Object.freeze({
   [USER_ROLES.business]: business,
   [USER_ROLES.serviceProvider]: provider,
 });
+
+export function profileProgress(user, config, profile) {
+  const role = config.profileCompletion(profile);
+  const accountDone = Boolean(user.fullName && user.email && user.companyName);
+  const photoDone = Boolean(user.avatar);
+  const roleDone = role.done === role.total;
+  const steps = [
+    { label: "Account details", done: accountDone },
+    { label: "Profile photo", done: photoDone, optional: true },
+    { label: config.editTitle, done: roleDone },
+  ];
+  return { steps, roleDone, percent: Math.round((Number(accountDone) + Number(photoDone) + role.done) / (role.total + 2) * 100) };
+}
 

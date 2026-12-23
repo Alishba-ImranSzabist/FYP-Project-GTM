@@ -57,6 +57,8 @@ export default function RecommendationResults({
   recommendationStyle,
   reviewStatus,
   generating,
+  reviewing = false,
+  recoveryBlocked = false,
   error,
   notice,
   onChangeStyle,
@@ -143,7 +145,7 @@ export default function RecommendationResults({
         <div className="air-results__actions">
           {collectionPath && <Button to={collectionPath} variant="outline" size="sm" icon={Search}>Use in Data &amp; Enrichment</Button>}
           {campaignAvailable && <Button variant="outline" size="sm" to={editPath} icon={Settings2}>Edit campaign</Button>}
-          {campaignAvailable && (
+          {campaignAvailable && campaign.status !== 'completed' && (
           <>
           <div className="air-results__style">
             <RecommendationPicker
@@ -151,11 +153,11 @@ export default function RecommendationResults({
               value={recommendationStyle}
               onChange={onChangeStyle}
               options={AI_RECOMMENDATION_STYLES.map(({ id, label }) => ({ value: id, label }))}
-              disabled={generating}
+              disabled={generating || reviewing || recoveryBlocked}
             />
           </div>
           {modelSelector}
-          <Button variant="accent" size="sm" icon={RefreshCw} loading={generating} onClick={onRegenerate}>Regenerate</Button>
+          <Button variant="accent" size="sm" icon={RefreshCw} loading={generating} disabled={reviewing || recoveryBlocked} onClick={onRegenerate}>Regenerate</Button>
           </>
           )}
         </div>
@@ -207,11 +209,11 @@ export default function RecommendationResults({
           </div>
         </div>
         <div className="air-review-panel__actions">
-          {reviewStatus !== "approved" && reviewStatus !== "draft" && (
-            <Button variant="light" size="sm" onClick={onSaveDraft} disabled={generating}>Save as draft</Button>
+          {reviewStatus === 'pending' && (
+            <Button variant="light" size="sm" onClick={onSaveDraft} disabled={generating || reviewing || recoveryBlocked}>Save as draft</Button>
           )}
-          {reviewStatus !== "approved" && (
-            <Button variant="accent" size="sm" onClick={onApprove} disabled={generating}>Mark as approved</Button>
+          {['pending', 'draft'].includes(reviewStatus) && (
+            <Button variant="accent" size="sm" onClick={onApprove} disabled={generating || reviewing || recoveryBlocked}>Mark as approved</Button>
           )}
         </div>
       </section>

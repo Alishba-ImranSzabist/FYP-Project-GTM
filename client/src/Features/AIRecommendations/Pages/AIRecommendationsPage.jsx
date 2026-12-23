@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { AlertCircle, ArrowLeft, History, Info, Plus, Sparkles } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Button from "../../../Shared_Components/Button";
@@ -20,18 +20,21 @@ import "../AIRecommendations.css";
 
 /** /ai-recommendations — campaign recommendations for authenticated business users. */
 export default function AIRecommendationsPage() {
+  const { user } = useAuth();
+  return <RecommendationWorkspace key={user?.id || user?._id} />;
+}
+
+function RecommendationWorkspace() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const feature = useRecommendationWorkflow();
+  const feature = useRecommendationWorkflow(user?.id || user?._id);
   const config = PANEL_CONFIG[USER_ROLES.business];
   const [searchParams, setSearchParams] = useSearchParams();
-  const [openedFromHistory, setOpenedFromHistory] = useState(false);
   const showHistory = searchParams.get("view") === "history";
 
   const openSavedRecommendation = feature.openSavedRecommendation;
   const openHistoryItem = useCallback((item, campaign) => {
-    openSavedRecommendation(item, campaign);
-    setOpenedFromHistory(true);
+    if (!openSavedRecommendation(item, campaign)) return;
     setSearchParams({}, { replace: true });
   }, [openSavedRecommendation, setSearchParams]);
 
@@ -44,12 +47,12 @@ export default function AIRecommendationsPage() {
     navigate(ROUTES.home, { replace: true });
   };
 
-  const editCampaignPath = feature.selectedCampaign
+  const editCampaignPath = feature.selectedCampaign?.status === 'completed' ? ROUTES.campaigns : feature.selectedCampaign
     ? ROUTES.campaignEdit.replace(":id", feature.selectedCampaign.id)
     : ROUTES.campaignNew;
   const modelSelector = (
     <GeminiModelSelect models={feature.aiModels} value={feature.aiModel}
-      onChange={feature.setAiModel} disabled={feature.generating} />
+      onChange={feature.setAiModel} disabled={feature.generating || feature.reviewing || feature.restoring} />
   );
 
   return (
@@ -62,21 +65,23 @@ export default function AIRecommendationsPage() {
               {feature.recommendation ? "Back to recommendation" : "Back to setup"}
             </Button>
           ) : (
-            <Button variant="outline" size="sm" icon={openedFromHistory ? ArrowLeft : History}
+            <Button variant="outline" size="sm" icon={feature.openedFromHistory ? ArrowLeft : History}
               to={{ search: "?view=history" }}>
-              {openedFromHistory ? "Back to saved history" : "Saved history"}
+              {feature.openedFromHistory ? "Back to saved history" : "Saved history"}
             </Button>
           )}
           {!showHistory && feature.recommendation && (
-            <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => {
+            <Button variant="ghost" size="sm" icon={ArrowLeft} disabled={feature.generating || feature.reviewing || feature.restoring} onClick={() => {
               feature.selectCampaign(feature.selectedCampaignId);
-              setOpenedFromHistory(false);
               setSearchParams({}, { replace: true });
             }}>Back to setup</Button>
           )}
         </nav>
-        {showHistory ? (
-          <RecommendationHistory onOpen={openHistoryItem} />
+        {feature.restoreError && <div className="air-validation-note" role="alert"><p>{feature.restoreError}</p><Button variant="outline" size="sm" onClick={feature.retryRestore}>Retry recovery</Button></div>}
+        {feature.restoring && !showHistory ? <p role="status">Restoring your recommendation…</p> : showHistory ? (
+          <RecommendationHistory onOpen={openHistoryItem} onRemoved={id => {
+            if (feature.recommendation?.id === id) feature.selectCampaign(feature.selectedCampaignId);
+          }} busy={feature.generating || feature.reviewing || feature.restoring || Boolean(feature.restoreError)} />
         ) : feature.recommendation ? (
           <RecommendationResults
             campaign={resultCampaign || { id: feature.recommendation.campaignId, name: feature.recommendation.campaignName }}
@@ -86,6 +91,8 @@ export default function AIRecommendationsPage() {
             recommendationStyle={feature.recommendationStyle}
             reviewStatus={feature.reviewStatus}
             generating={feature.generating}
+            reviewing={feature.reviewing}
+            recoveryBlocked={Boolean(feature.restoreError)}
             error={feature.error}
             notice={feature.notice}
             onChangeStyle={feature.selectRecommendationStyle}
@@ -132,6 +139,7 @@ export default function AIRecommendationsPage() {
                   campaigns={feature.campaigns}
                   campaign={feature.selectedCampaign}
                   onChange={feature.selectCampaign}
+                  disabled={feature.generating || feature.reviewing || Boolean(feature.restoreError)}
                 />
 
                 <ModelSelection
@@ -141,6 +149,7 @@ export default function AIRecommendationsPage() {
                   onStyleChange={feature.selectRecommendationStyle}
                   modelSelector={modelSelector}
                   modelOptionsError={feature.modelOptionsError}
+                  disabled={feature.generating || feature.reviewing || Boolean(feature.restoreError)}
                 />
 
                 {feature.selectedCampaign && !feature.readiness.isReady && (
@@ -150,7 +159,7 @@ export default function AIRecommendationsPage() {
                       <strong>Campaign details need attention</strong>
                       <p>{getRecommendationReadinessMessage(feature.readiness)}</p>
                     </div>
-                    <Button variant="outline" size="sm" to={editCampaignPath}>Complete campaign</Button>
+                    <Button variant="outline" size="sm" to={editCampaignPath}>{feature.selectedCampaign.status === 'completed' ? 'Manage campaigns' : 'Complete campaign'}</Button>
                   </div>
                 )}
 

@@ -3,6 +3,10 @@
     min-width: 0;
 }
 
+.pc-page[data-promo-role='admin'] .pc-stats {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
 .pc-page[data-promo-role='admin'] .pc-pre {
     overflow-wrap: anywhere;
 }

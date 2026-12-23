@@ -33,12 +33,16 @@ export async function getRoleProfile(userId, role) {
  */
 export async function saveRoleProfile(userId, role, data) {
   const { Model } = requireModel(role);
-  const profile = await Model.findOneAndUpdate(
-    { userId },
-    { $set: { ...data, userId } },
-    { returnDocument: "after", upsert: true, runValidators: true, setDefaultsOnInsert: true, strict: true }
-  );
-  return profile;
+  const update = { $set: data, $setOnInsert: { userId } };
+  const options = { returnDocument: "after", runValidators: true, strict: true };
+  try {
+    return await Model.findOneAndUpdate({ userId }, update, { ...options, upsert: true, setDefaultsOnInsert: true });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const profile = await Model.findOneAndUpdate({ userId }, { $set: data }, options);
+    if (!profile) throw error;
+    return profile;
+  }
 }
 
 /** Partial update of an existing profile — 404 when it has not been created yet. */

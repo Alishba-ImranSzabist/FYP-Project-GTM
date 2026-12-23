@@ -13,6 +13,7 @@ export default function useServiceListings({ initialNotice = "" } = {}) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [busyId, setBusyId] = useState(null); // service being changed
   const [error, setError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState(initialNotice);
   const latestRequest = useRef(0);
 
@@ -22,6 +23,7 @@ export default function useServiceListings({ initialNotice = "" } = {}) {
     if (nextPage > 1) setLoadingMore(true);
     else if (!silent) setLoading(true);
     setError("");
+    setLoadFailed(false);
 
     try {
       const data = await serviceListingService.list({ page: nextPage });
@@ -30,7 +32,7 @@ export default function useServiceListings({ initialNotice = "" } = {}) {
       setPage(data.page);
       setPages(data.pages);
     } catch (err) {
-      if (requestId === latestRequest.current) setError(err.message);
+      if (requestId === latestRequest.current) { setError(err.message); setLoadFailed(true); }
     } finally {
       if (requestId === latestRequest.current) {
         setLoading(false);
@@ -78,5 +80,5 @@ export default function useServiceListings({ initialNotice = "" } = {}) {
     );
   };
 
-  return { services, hasMore: page < pages, loading, loadingMore, busyId, error, notice, loadMore, remove, duplicate, toggleMatching };
+  return { services, hasMore: page < pages, loading, loadingMore, busyId, error, loadFailed, retry: () => load(1), notice, loadMore, remove, duplicate, toggleMatching };
 }

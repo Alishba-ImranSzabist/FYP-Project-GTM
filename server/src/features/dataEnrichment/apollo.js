@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { locationParts, matchesTargetLocation, splitLocations } from "./apifySources.js";
 
 export const apolloPreviewKey = (id) => createHash("sha256").update(id).digest("hex");
+export const apolloCreditsExhausted = (error) => error.details?.code === "BILLING.LIMIT.CREDITS_EXHAUSTED";
+export const apolloCreditMessage = "Apollo credits are exhausted for this billing cycle. Try again after the credits renew.";
 
 async function requestApollo(path, query, request, method = "POST") {
   const url = new URL(path, "https://api.apollo.io/api/v1/");
@@ -101,6 +103,7 @@ async function lookupOfficePhone(domain, request) {
     }
     console.info("[Data collection] Apollo office phone lookup had no confirmed domain match");
   } catch (error) {
+    if (apolloCreditsExhausted(error)) throw error;
     console.warn("[Data collection] Apollo office phone lookup failed", error.message);
   }
 }
@@ -247,14 +250,15 @@ export async function lookupApolloContacts(leads, options, request = fetch, targ
       }
     } catch (error) {
       console.warn("[Data collection] Apollo lookup failed", error.message);
-      apollo = { status: "unavailable", ...(error.status === 422 && {
-        message: "Apollo rejected the contact lookup (HTTP 422). Add the person's LinkedIn profile or confirmed work email to try an exact match.",
-      }) };
+      apollo = { status: "unavailable", ...(apolloCreditsExhausted(error) && { errorCode: error.details.code }), message: apolloCreditsExhausted(error) ? apolloCreditMessage
+        : error.status === 422 ? "Apollo rejected the contact lookup (HTTP 422). Check the person's LinkedIn profile or confirmed work email."
+        : error.status === 429 ? "Apollo rate limit reached. Try again later."
+        : "Apollo could not complete the contact lookup." };
     }
     if (apollo.phone) apollo.phoneSource = "Apollo";
     if (previous?.status === "enriched" && apollo.status !== "enriched") {
       const merged = { ...previous, ...(apollo.personId && { personId: apollo.personId }),
-        ...(apollo.phone && { phone: apollo.phone, phoneSource: "Apollo" }) };
+        ...(apollo.phone && { phone: apollo.phone, phoneSource: "Apollo" }), ...(apollo.message && { message: apollo.message }), ...(apollo.errorCode && { errorCode: apollo.errorCode }) };
       if (options.phone && legacyPublicPhone && !apollo.phone) return { ...merged, status: "partial" };
       return hasRequestedFields(merged, options) ? merged : { ...merged, status: "partial" };
     }

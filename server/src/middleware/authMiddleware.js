@@ -1,13 +1,11 @@
 import { ApiError } from "../utils/ApiError.js";
-import { AUTH_COOKIE, verifyToken } from "../utils/generateToken.js";
+import { requestAuthToken, tokenHash, verifyToken } from "../utils/generateToken.js";
 import { asyncHandler } from "../utils/response.js";
 import { findById } from "../features/users/user.service.js";
+import { RevokedSession } from "../features/auth/revokedSession.model.js";
 
 async function authenticateRequest(req) {
-  const bearer = req.headers.authorization?.startsWith("Bearer ")
-    ? req.headers.authorization.slice(7)
-    : null;
-  const token = req.cookies?.[AUTH_COOKIE] || bearer;
+  const token = requestAuthToken(req);
   if (!token) throw ApiError.unauthorized();
 
   let payload;
@@ -17,8 +15,13 @@ async function authenticateRequest(req) {
     throw ApiError.unauthorized("Your session has expired. Please log in again.");
   }
 
-  const user = await findById(payload.sub);
+  const [user, revoked] = await Promise.all([
+    findById(payload.sub), RevokedSession.exists({ tokenHash: tokenHash(token) }),
+  ]);
   if (!user || !user.isActive) throw ApiError.unauthorized("Account not found or deactivated.");
+  if (revoked || (payload.authVersion ?? 0) !== (user.authVersion ?? 0)) {
+    throw ApiError.unauthorized("Your session has expired. Please log in again.");
+  }
   req.user = user;
 }
 

@@ -44,6 +44,7 @@ router.post(
 );
 
 router.get("/collection-campaigns", ...businessOnly, controller.collectionCampaigns);
+router.get('/generation/:id', ...businessOnly, validate(recommendationIdParamsSchema, 'params'), controller.generationStatus);
 
 router.get(
   "/:id",

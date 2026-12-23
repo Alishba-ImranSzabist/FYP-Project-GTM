@@ -319,7 +319,9 @@ function locationMatches(evidence, locations) {
 
 // Match known job-board search routes without filtering employer careers pages.
 export function isJobBoardSearch(sourceUrl) {
-  const { hostname, pathname, searchParams } = new URL(sourceUrl);
+  let parsed;
+  try { parsed = new URL(sourceUrl); } catch { return false; }
+  const { hostname, pathname, searchParams } = parsed;
   const on = (domain) => hostname === domain || hostname.endsWith(`.${domain}`);
   if (on("indeed.com")) {
     return /^\/(?:jobs|q-[^/]+\.html|l-[^/]+\.html)\/?$/i.test(pathname) &&

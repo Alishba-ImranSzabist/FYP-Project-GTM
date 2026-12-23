@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import useAuth from "../../Auth/Hooks/useAuth";
 import PanelShell from "../../Panel/components/PanelShell";
+import DashboardBackLink from "../../Dashboard/components/DashboardBackLink";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import { downloadCsv } from "../../../utils/downloadCsv";
@@ -72,6 +73,15 @@ export default function OpportunitiesPage() {
   const data = useOpportunities(opportunitiesViewKey);
   const config = PANEL_CONFIG[USER_ROLES.serviceProvider];
   const serviceDetails = data.run?.service || data.service;
+  const scanActive = ["starting", "running"].includes(data.run?.status);
+  const scanCancelled = data.run?.status === "cancelled";
+  const scanComplete = data.run?.status === "completed";
+  const scanFailed = data.run?.status === "failed";
+  const canReview = scanComplete || scanCancelled;
+  const scanLabel = data.stopping ? "Stopping scan" : scanCancelled ? "Scan cancelled" : scanComplete ? "Scan complete" : scanFailed ? "Scan failed" : "Scan in progress";
+  const scanTone = scanComplete ? "is-ready" : scanFailed ? "is-offline" : scanCancelled || data.stopping ? "is-queued" : "is-running";
+  const progressRun = data.progressSnapshot.run;
+  const controlsDisabled = !scanActive || data.loadingRun || data.starting || data.stopping;
   const exportableResults = data.selectedIds.length
     ? data.results.filter(({ id }) => data.selectedIds.includes(id))
     : data.filtered;
@@ -84,6 +94,7 @@ export default function OpportunitiesPage() {
   return (
     <PanelShell config={config} user={user} onLogout={handleLogout}>
       <main className="opp-page">
+        <DashboardBackLink />
         <header className="opp-page-head">
           <div>
             <span className="opp-eyebrow">SERVICE PROVIDER WORKSPACE</span>
@@ -92,7 +103,7 @@ export default function OpportunitiesPage() {
           </div>
           <div className="opp-head-actions">
             {data.run && <span className={`opp-run-pill ${data.run.status === "completed" ? "is-complete" : ""}`}>
-              <span /> {data.run.status === "completed" ? "Scan complete" : data.run.status === "failed" ? "Scan failed" : "Scan in progress"}
+              <span /> {scanLabel}
             </span>}
             {data.stage !== "history" && <button type="button" className="opp-btn opp-btn--outline" disabled={data.loading || data.loadingRun || data.starting || data.run?.status === "starting" || data.run?.status === "running"} onClick={data.newScan}>
               New scan
@@ -110,6 +121,7 @@ export default function OpportunitiesPage() {
             <button type="button" onClick={() => data.setNotice("")} aria-label="Dismiss"><X size={15} /></button>
           </div>
         )}
+        {data.loadFailed && <button type="button" className="opp-btn opp-btn--outline" onClick={data.retryLoad}>Retry workspace</button>}
 
         {data.loading && <p className="opp-loading" role="status">Loading your active services and scraper settings…</p>}
 
@@ -177,9 +189,10 @@ export default function OpportunitiesPage() {
                     <div className="opp-divider" />
                     <label className="opp-field-label" htmlFor="opp-record-limit">Maximum records</label>
                     <div className="opp-limit-row">
-                      <input id="opp-record-limit" className="opp-input" type="number" min="1" max={data.config?.maxResults || 1000} value={data.maxRecords} onChange={(event) => data.setMaxRecords(event.target.value)} />
+                      <input id="opp-record-limit" className="opp-input" type="number" min="1" max={data.config?.maxResults || 1000} value={data.maxRecords} aria-invalid={Boolean(data.recordLimitError)} onChange={(event) => data.setMaxRecords(event.target.value)} />
                       <small>Maximum {Number(data.config?.maxResults || 1000).toLocaleString()} results per scan.</small>
                     </div>
+                    {data.recordLimitError && <p role="alert" className="field__error">{data.recordLimitError}</p>}
                     <div className="opp-scraper-link">
                       <div><strong>Apify scrapers</strong><small>Google Search, LinkedIn and Instagram run separately, each with its own fallback.</small></div>
                       <button type="button" className="opp-btn opp-btn--outline opp-btn--small" onClick={() => navigate(ROUTES.opportunityApifyScrapers)}>
@@ -245,20 +258,21 @@ export default function OpportunitiesPage() {
         {data.stage === "scanning" && (
           <section className="opp-card opp-progress-panel" aria-live="polite">
             <div className="opp-stage-heading">
-              <div><span className="opp-label">{data.run?.status === "completed" ? "DISCOVERY SUMMARY" : "LIVE SCAN"}</span>
-                <h2>{data.run?.status === "completed" ? "Discovery complete" : data.run?.status === "failed" ? "Scan failed" : "Searching for opportunities"}</h2>
+              <div><span className="opp-label">{data.run && !scanActive ? "DISCOVERY SUMMARY" : "LIVE SCAN"}</span>
+                <h2>{scanComplete ? "Discovery complete" : scanCancelled || scanFailed || data.stopping ? scanLabel : "Searching for opportunities"}</h2>
                 <p>{serviceDetails?.name || "Selected service"} · Started {displayDate(data.run?.createdAt)}</p></div>
-              <span className={`opp-state ${data.run?.status === "completed" ? "is-ready" : data.run?.status === "failed" ? "is-offline" : "is-running"}`}>
-                <Clock3 size={14} /> {data.run?.actorStatus || data.run?.status || "Starting"}
+              <span className={`opp-state ${scanTone}`}>
+                <Clock3 size={14} /> {scanCancelled || data.stopping ? scanLabel : progressRun?.actorStatus || data.run?.status || "Starting"}
               </span>
             </div>
-            <OpportunityProgress run={data.run} apolloProgress={data.apolloProgress} />
+            {data.progressPaused && <div className="opp-notice" role="status"><Info size={17} /><span>Display paused. Collection still running.</span></div>}
+            <OpportunityProgress run={progressRun} apolloProgress={data.progressSnapshot.apolloProgress} />
             <div className="opp-progress-summary">
               {[
-                { label: "Results collected", value: data.run?.results?.length ?? 0, icon: Database, tone: "teal" },
-                { label: "Duplicates detected", value: data.run?.stats?.duplicates, icon: Users, tone: "gold" },
-                { label: "Incomplete records", value: data.run?.stats?.incomplete, icon: Clock3, tone: "blue" },
-                { label: "Invalid / skipped", value: data.run?.stats?.invalidSkipped, icon: X, tone: "rose" },
+                { label: "Results collected", value: progressRun?.results?.length ?? 0, icon: Database, tone: "teal" },
+                { label: "Duplicates detected", value: progressRun?.stats?.duplicates, icon: Users, tone: "gold" },
+                { label: "Incomplete records", value: progressRun?.stats?.incomplete, icon: Clock3, tone: "blue" },
+                { label: "Invalid / skipped", value: progressRun?.stats?.invalidSkipped, icon: X, tone: "rose" },
               ].map(({ label, value, icon: Icon, tone }) => (
                 <div key={label}>
                   <span className={`opp-stat-icon opp-stat-icon--${tone}`} aria-hidden="true"><Icon size={20} /></span>
@@ -272,7 +286,9 @@ export default function OpportunitiesPage() {
             <div className="opp-actions">
               <button type="button" className="opp-btn opp-btn--ghost" onClick={() => data.setStage("setup")}><ArrowLeft size={15} /> Open setup</button>
               <span />
-              <button type="button" className="opp-btn opp-btn--outline" disabled={!data.run || ["starting", "running"].includes(data.run.status)} onClick={() => data.setStage("results")}>View opportunities <ArrowRight size={15} /></button>
+              <button type="button" className="opp-btn opp-btn--outline" disabled={controlsDisabled} aria-pressed={data.progressPaused} onClick={data.toggleProgressUpdates}>{data.progressPaused ? "Resume display" : "Pause display"}</button>
+              <button type="button" className="opp-btn opp-btn--outline opp-btn--danger" disabled={controlsDisabled} onClick={data.cancelRun}>{data.stopping ? "Stopping..." : "Cancel run"}</button>
+              <button type="button" className="opp-btn opp-btn--outline" disabled={!data.run || scanActive || data.stopping || data.loadingRun} onClick={() => data.setStage("results")}>View opportunities <ArrowRight size={15} /></button>
             </div>
           </section>
         )}
@@ -282,7 +298,7 @@ export default function OpportunitiesPage() {
             <div className="opp-stage-heading">
               <div><span className="opp-label">SCAN RESULTS</span><h2>Opportunities</h2>
                 <p>{serviceDetails?.name || "Selected service"} · {displayDate(data.run.createdAt)} · {data.results.length} found</p></div>
-              <span className={`opp-state ${data.run.status === "completed" ? "is-ready" : "is-offline"}`}>{data.run.status === "completed" ? "Complete" : "Failed"}</span>
+              <span className={`opp-state ${scanTone}`}>{scanLabel}</span>
             </div>
 
             <section className="opp-card opp-results-card">
@@ -305,17 +321,17 @@ export default function OpportunitiesPage() {
                   <strong>{data.bulkLookup
                     ? `${data.bulkLookup.mode === "apollo" ? "Apollo" : data.bulkLookup.mode === "fullenrich" ? "FullEnrich" : "Email guess"}: ${data.bulkLookup.completed}/${data.bulkLookup.total}`
                     : `${data.selectedIds.length} lead${data.selectedIds.length === 1 ? "" : "s"} selected`}</strong>
-                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed"} onClick={data.saveSelected}>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || !canReview} onClick={data.saveSelected}>
                     {data.saving ? "Saving…" : "Save selected leads"}
                   </button>
-                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed" || !data.hasApolloFields}
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || !canReview || !data.hasApolloFields}
                     title={data.hasApolloFields ? undefined : "Enable an Apollo field in Choose service"} onClick={() => data.lookupSelected("apollo")}>
                     {data.bulkLookup?.mode === "apollo" ? "Apollo lookup…" : "Enrich by Apollo"}
                   </button>
-                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed"} onClick={() => data.lookupSelected("fullenrich")}>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || !canReview} onClick={() => data.lookupSelected("fullenrich")}>
                     {data.bulkLookup?.mode === "fullenrich" ? "FullEnrich lookup…" : "FullEnrich email & phone"}
                   </button>
-                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || data.run.status !== "completed"} onClick={() => data.lookupSelected("guess")}>
+                  <button type="button" className="opp-btn opp-btn--primary opp-btn--small" disabled={data.saving || data.bulkLookup || !canReview} onClick={() => data.lookupSelected("guess")}>
                     {data.bulkLookup?.mode === "guess" ? "Checking emails…" : "Guess email"}
                   </button>
                 </div>

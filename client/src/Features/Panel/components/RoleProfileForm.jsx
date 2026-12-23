@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { Plus, X } from "lucide-react";
 import FormField from "../../../Shared_Components/FormField";
-import { PROFILE_LIMITS } from "../roleProfile";
+import { PROFILE_LIMITS, skillValidationMessage } from "../roleProfile";
 
 /** Yes/No style switch backed by a checkbox (accessible + keyboard friendly). */
 function ToggleField({ field, form }) {
@@ -40,7 +40,7 @@ function ToggleField({ field, form }) {
 /** Skills as removable chips: type + Enter (or Add) to include a skill. */
 function ChipsField({ field, form }) {
   const inputId = useId();
-  const [draft, setDraft] = useState("");
+  const draft = form.values.skillDraft || "";
   const [draftError, setDraftError] = useState("");
   const skills = form.values[field.name] || [];
   const error = form.errors[field.name];
@@ -48,8 +48,9 @@ function ChipsField({ field, form }) {
   const add = () => {
     const skill = draft.trim();
     if (!skill) return;
-    if (skill.length > PROFILE_LIMITS.skill) {
-      setDraftError(`A skill cannot exceed ${PROFILE_LIMITS.skill} characters.`);
+    const validation = skillValidationMessage(skill);
+    if (validation) {
+      setDraftError(validation);
       return;
     }
     if (skills.some((s) => s.toLowerCase() === skill.toLowerCase())) {
@@ -61,11 +62,12 @@ function ChipsField({ field, form }) {
       return;
     }
     setDraftError("");
-    setDraft("");
+    form.setValue("skillDraft", "");
     form.setValue(field.name, [...skills, skill]);
   };
 
-  const message = draftError || error || field.hint;
+  const pendingError = form.errors.skillDraft;
+  const message = draftError || pendingError || error || field.hint;
 
   return (
     <div className={`rpf__cell rpf__cell--full ${error ? "field--error" : ""}`}>
@@ -83,7 +85,7 @@ function ChipsField({ field, form }) {
             value={draft}
             maxLength={PROFILE_LIMITS.skill}
             onChange={(e) => {
-              setDraft(e.target.value);
+              form.setValue("skillDraft", e.target.value);
               setDraftError("");
             }}
             onKeyDown={(e) => {
@@ -92,7 +94,7 @@ function ChipsField({ field, form }) {
                 add();
               }
             }}
-            aria-invalid={Boolean(error || draftError)}
+            aria-invalid={Boolean(error || draftError || pendingError)}
             aria-describedby={message ? `${inputId}-msg` : undefined}
           />
           <button
@@ -123,7 +125,7 @@ function ChipsField({ field, form }) {
             ))}
           </ul>
         )}
-        <p id={`${inputId}-msg`} className={error || draftError ? "field__error" : "field__hint"}>
+        <p id={`${inputId}-msg`} className={error || draftError || pendingError ? "field__error" : "field__hint"}>
           {message}
         </p>
       </div>
@@ -205,6 +207,7 @@ export default function RoleProfileForm({ config, form }) {
           maxLength={field.maxLength}
           value={form.values[field.name]}
           onChange={form.handleChange}
+          onBlur={form.handleBlur}
           error={form.errors[field.name]}
           hint={field.hint}
           disabled={form.submitting}

@@ -10,3 +10,230 @@
 .pc-page .pc-picker-options button:hover,.pc-page .pc-picker-options button:focus-visible,.pc-page .pc-picker-options button[aria-current]{background:#eaf4f2;color:#0b756f}
 .pc-picker-options button svg{flex-shrink:0}.pc-row>.pc-picker{flex:0 1 200px}
 @media(max-width:600px){.pc-row>.pc-picker{flex:1 1 100%}}
+
+/* Keep promotional content textareas' scrollbars inside their rounded borders. */
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 999px;
+  margin-block: 6px;
+}
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-scrollbar-thumb {
+  background: var(--color-primary) padding-box;
+  border: 3px solid transparent;
+  border-radius: 999px;
+}
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-primary-hover);
+  border-color: transparent;
+}
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-scrollbar-corner,
+.pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea::-webkit-resizer {
+  background: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .pc-page:is([data-promo-role="business"], [data-promo-role="service_provider"]) textarea {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-primary) transparent;
+  }
+}
+
+/* The full creative keeps its aspect ratio while the actions remain below it. */
+.pc-modal.pc-business-full-preview[open] {
+  --pc-full-ratio: 0.8;
+  --pc-full-height: clamp(160px, calc(92vh - 184px), 710px);
+  width: min(94vw, max(470px, calc(var(--pc-full-height) * var(--pc-full-ratio) + 56px)));
+  height: auto;
+  max-height: 92vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px 24px;
+  overflow: auto;
+}
+.pc-modal.pc-full-preview-advertisement[open] {
+  --pc-full-ratio: 1;
+}
+.pc-modal.pc-full-preview-story[open] {
+  --pc-full-ratio: 0.5625;
+}
+.pc-business-full-preview > .pc-row,
+.pc-business-full-preview > .pc-full-preview-actions {
+  flex-shrink: 0;
+}
+.pc-full-image-stage {
+  flex: 0 0 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pc-full-image {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--pc-full-height);
+  object-fit: contain;
+  border-radius: 14px;
+}
+.pc-business-full-preview .pc-full-preview-actions {
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+@media (max-width: 600px) {
+  .pc-modal.pc-business-full-preview[open] {
+    --pc-full-height: clamp(120px, calc(92vh - 235px), 680px);
+    width: min(94vw, max(470px, calc(var(--pc-full-height) * var(--pc-full-ratio) + 32px)));
+    gap: 14px;
+    padding: 16px;
+  }
+  .pc-business-full-preview .pc-full-preview-actions {
+    justify-content: center;
+  }
+}
+
+.pc-types.pc-business-types {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.pc-reel-video {
+  display: block;
+  width: 100%;
+  max-width: 300px;
+  aspect-ratio: 9 / 16;
+  border-radius: 12px;
+  background: #111;
+}
+.pc-preview .pc-reel-download {
+  width: 100%;
+  max-width: 360px;
+}
+.pc-dashboard-back {
+  justify-self: start;
+}
+.pc-reel-full-video {
+  background: #111;
+  aspect-ratio: 9 / 16;
+}
+@media (max-width: 1200px) {
+  .pc-types.pc-business-types { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .pc-types.pc-business-types { grid-template-columns: 1fr; }
+}
+
+/* Shared contrast and controls for Business, Service Provider and Admin. */
+.pc-page,
+.pc-modal {
+  --pc-text: #171d1b;
+  --pc-card-border: #b9c6c1;
+  --pc-control-border: #a5b5af;
+  --pc-divider: #cbd5d0;
+  color: var(--pc-text);
+}
+.pc-page p:not(.pc-creative *),
+.pc-page small:not(.pc-creative *),
+.pc-modal p:not(.pc-creative *),
+.pc-modal small:not(.pc-creative *) {
+  color: var(--pc-text);
+}
+.pc-page .pc-card,
+.pc-page .pc-steps,
+.pc-page .pc-phase {
+  border-color: var(--pc-card-border);
+}
+.pc-stats .pc-card {
+  align-content: center;
+  min-height: 112px;
+  gap: 10px;
+}
+.pc-stats .pc-card small {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.pc-stats .pc-card strong {
+  font-size: clamp(1.95rem, 2.4vw, 2.25rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.pc-page input:not([type=checkbox]),
+.pc-page select,
+.pc-page textarea,
+.pc-picker summary {
+  color: var(--pc-text);
+  border-color: var(--pc-control-border);
+}
+.pc-page input::placeholder,
+.pc-page textarea::placeholder {
+  color: #48534e;
+  opacity: 1;
+}
+.pc-picker summary {
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.pc-picker summary svg {
+  color: var(--color-primary-deep);
+  stroke-width: 2.2;
+}
+.pc-picker summary:hover {
+  border-color: var(--color-primary);
+}
+.pc-page .pc-picker-options button {
+  color: var(--pc-text);
+}
+.pc-page button,
+.pc-modal button {
+  border-color: var(--pc-control-border);
+}
+.pc-page .pc-types button {
+  border-color: var(--pc-control-border);
+}
+.pc-types button svg {
+  color: var(--color-primary-deep);
+  stroke-width: 2.3;
+}
+.pc-types button:hover:not(:disabled),
+.pc-page .pc-types .pc-selected {
+  border-color: var(--color-primary);
+}
+.pc-page .pc-types .pc-selected {
+  box-shadow: inset 0 0 0 1px var(--color-primary);
+}
+.pc-page .pc-steps button:disabled {
+  opacity: 1;
+  color: #46534e;
+}
+.pc-steps button:disabled:not([aria-current]) span {
+  background: #eaece7;
+  color: #46534e;
+}
+.pc-table th {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-deep);
+}
+.pc-table td,
+.pc-table th,
+.pc-check,
+.pc-business-full-preview .pc-full-preview-actions {
+  border-color: var(--pc-divider);
+}
+@media (max-width: 600px) {
+  .pc-stats .pc-card {
+    min-height: 100px;
+  }
+}

@@ -11,6 +11,7 @@ import ToggleSwitch from "../components/ToggleSwitch";
 import StatCard from "../components/StatCard";
 import StageHeader from "../components/StageHeader";
 import OpportunitySavedHistory from "../../Opportunities/Components/OpportunitySavedHistory";
+import DashboardBackLink, { useDashboardOrigin } from "../../Dashboard/components/DashboardBackLink";
 import { businessHistoryService } from "../Services/dataEnrichment.service";
 import { businessPhones } from "../businessPhones";
 import "../../Opportunities/Opportunities.css";
@@ -126,9 +127,18 @@ export default function DataEnrichmentPage() {
   const navigate = useNavigate();
   const draftKey = `gtm:data-enrichment:${user?.id ?? user?._id ?? user?.email ?? "session"}`;
   const navigationState = useLocation().state;
-  const restoredSetup = navigationState?.draftKey === draftKey ? navigationState.collectionSetup : undefined;
-  const data = useDataEnrichment(`${draftKey}:apollo-options`, restoredSetup);
+  const fromDashboard = useDashboardOrigin();
   const [searchParams, setSearchParams] = useSearchParams();
+  const recommendationId = searchParams.get('recommendationId');
+  const [cachedSetup] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(`${draftKey}:workspace`));
+      return searchParams.get('view') === 'setup' ? saved : null;
+    } catch { return null; }
+  });
+  const restoredSetup = navigationState?.draftKey === draftKey ? navigationState.collectionSetup :
+    cachedSetup?.recommendationId === recommendationId ? cachedSetup : undefined;
+  const data = useDataEnrichment(`${draftKey}:apollo-options`, restoredSetup);
   const [showHistory, setShowHistory] = useState(() =>
     !["setup", "progress", "leads"].includes(searchParams.get("view")) && !searchParams.has("recommendationId"));
   const { job, collecting, filteredLeads, activeLead, selected } = data;
@@ -177,12 +187,20 @@ export default function DataEnrichmentPage() {
   };
 
   useEffect(() => {
+    if (data.loading || showHistory || data.step !== 0) return;
+    try {
+      localStorage.setItem(`${draftKey}:workspace`, JSON.stringify({ ...collectionSetup, recommendationId }));
+    } catch { /* Setup remains available for the current visit. */ }
+  }, [draftKey, recommendationId, data.loading, showHistory, data.step, data.campaignId, data.keywordText,
+    data.location, data.maxRecords, data.audienceDescription, data.sources.join(','), data.criteriaSource, findBusinessContacts]);
+
+  useEffect(() => {
     const next = new URLSearchParams(searchParams);
     const view = showHistory ? "history" : data.step === 1 ? "progress" : data.step === 2 ? "leads" : "setup";
-    if (view === "history") next.delete("view");
+    if (view === "history" && !fromDashboard) next.delete("view");
     else next.set("view", view);
     if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
-  }, [showHistory, data.step, searchParams, setSearchParams]);
+  }, [showHistory, data.step, searchParams, setSearchParams, fromDashboard]);
 
   function saveDraft() {
     const { campaignId, keywordText, location, maxRecords, audienceDescription, apolloOptions, sources } = data;
@@ -223,7 +241,8 @@ export default function DataEnrichmentPage() {
   return (
     <PanelShell config={PANEL_CONFIG[USER_ROLES.business]} user={user} onLogout={handleLogout}>
       <div className="de-page de-business-workspace">
-        {step === 0 && (
+        <DashboardBackLink />
+        {step === 0 && !fromDashboard && (
           <Link to={ROUTES.aiRecommendations} className="de-btn de-btn--text de-setup-back"><ArrowLeft size={16} /> Back to AI Recommendations</Link>
         )}
         <div className="de-page-head">
@@ -255,7 +274,7 @@ export default function DataEnrichmentPage() {
         </div>}
 
         {showHistory && <Link to={ROUTES.leadQualification} className="de-btn de-btn--outline">Continue to Lead Qualification <ArrowRight size={15} /></Link>}
-        {showHistory && <OpportunitySavedHistory api={businessHistoryService} runLabel="collection" itemLabel="Business lead"
+        {showHistory && <OpportunitySavedHistory api={businessHistoryService} viewKey={draftKey} runLabel="collection" itemLabel="Business lead"
           formatDate={(value) => new Date(value).toLocaleString()}
           onNewScan={() => {
             setShowHistory(false);
@@ -270,6 +289,8 @@ export default function DataEnrichmentPage() {
             <button type="button" onClick={() => data.setNotice("")} aria-label="Dismiss"><X size={15} /></button>
           </div>
         )}
+        {data.loadFailed && <button type="button" className="de-btn de-btn--outline" onClick={data.retryLoad}>Retry workspace</button>}
+        {step === 0 && data.providers?.apifyConfigured === false && <p role="alert" className="de-notice">Apify is unavailable. Ask an administrator to configure the provider.</p>}
 
         {step === 0 && job?.status === "failed" && apifyProgress.some(({ canRetry }) => canRetry) && (
           <section className="de-card">
@@ -544,7 +565,7 @@ export default function DataEnrichmentPage() {
                       </td>
                       <td>{lead.website ? <a href={lead.website} target="_blank" rel="noreferrer">Website</a> : "—"}</td>
                       <td><a href={lead.profileUrl} target="_blank" rel="noreferrer">{lead.source}</a></td>
-                      <td className="de-lead-status"><span className="de-status" data-state={lead.apollo?.status || "collected"}>{apolloLabels[lead.apollo?.status] || lead.status}</span>{lead.saved && <small>Saved to Leads</small>}</td>
+                      <td className="de-lead-status"><span className="de-status" data-state={lead.apollo?.status || "collected"}>{apolloLabels[lead.apollo?.status] || lead.status}</span>{lead.apollo?.message && <small>{lead.apollo.message}</small>}{lead.saved && <small>Saved to Leads</small>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -588,6 +609,7 @@ export default function DataEnrichmentPage() {
             {activeLead.apollo && <div className="de-branch-list">
               <h4>Enriched contact details</h4>
               <p>{apolloLabels[activeLead.apollo.status]}</p>
+              {activeLead.apollo.message && <p>{activeLead.apollo.message}</p>}
               {[activeLead.apollo.name, activeLead.apollo.title, activeLead.apollo.company, activeLead.apollo.email].filter(Boolean).map((value, index) => <p key={index}>{value}</p>)}
               {businessPhones(activeLead).map(({ key, number, source }) => <p key={key}><strong>{number}</strong> · {source}</p>)}
             </div>}

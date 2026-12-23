@@ -12,7 +12,9 @@ import useServiceQualificationStore from '../Hooks/useServiceQualificationStore'
 import {criteria,readStore,storageKey} from '../Services/serviceQualificationStore';
 import useBackgroundQualification from '../../LeadQualification/Hooks/useBackgroundQualification';
 import {leadQualificationApi} from '../../LeadQualification/Services/leadQualificationApi.service';
-import {readQualificationView,restoreQualificationStep,saveQualificationView} from '../../LeadQualification/Services/qualificationView';
+import {readQualificationView,saveQualificationView} from '../../LeadQualification/Services/qualificationView';
+import useQualificationStep from '../../LeadQualification/Hooks/useQualificationStep';
+import {useDashboardOrigin} from '../../Dashboard/components/DashboardBackLink';
 import ModelSelection from '../../AIRecommendations/components/ModelSelection';
 import GeminiModelSelect from '../../AIRecommendations/components/GeminiModelSelect';
 import {matchesScoreRange,qualificationBands,scoreBand} from '../../LeadQualification/Services/qualificationPolicy';
@@ -23,13 +25,14 @@ import ServiceLeadDetails from '../components/ServiceLeadDetails';
 import '../ServiceLeadQualification.css';
 export default function ServiceLeadQualificationPage(){
  const {user,logout}=useAuth(),navigate=useNavigate(); const {store,commit,error}=useServiceQualificationStore(user);
+ const fromDashboard=useDashboardOrigin();
  const {confirm,confirmation}=useConfirmation();
  const workspaceKey=storageKey(user);
  const {execution,qualifying,start,forgetRun}=useBackgroundQualification(workspaceKey);
  const clearDraft=()=>{const saved=readStore(workspaceKey);if(saved.draft)commit({...saved,draft:null});};
   const viewKey=`gtm:service-lead-qualification:view:${user?.id||user?._id||user?.email||'session'}`;
  const [initialView]=useState(()=>readQualificationView(viewKey));
- const [step,setStep]=useState(()=>restoreQualificationStep(initialView.step,{firstStep:-1,phase:execution.phase,hasResult:!!execution.run}));
+ const [step,setStep]=useQualificationStep(initialView.step,{firstStep:-1,phase:execution.phase,hasResult:!!execution.run});
  const [scans,setScans]=useState([]),[campaign,setCampaign]=useState(initialView.campaign||''),[leads,setLeads]=useState([]),[selected,setSelected]=useState(Array.isArray(initialView.selected)?initialView.selected:[]),[query,setQuery]=useState(initialView.query||''),[filter,setFilter]=useState(initialView.filter||'All'),[scoreFilter,setScoreFilter]=useState(()=>qualificationBands.some(band=>band.range===initialView.scoreFilter)?initialView.scoreFilter:'All'),[locationFilter,setLocationFilter]=useState(initialView.locationFilter||'All'),[runId,setRunId]=useState(initialView.runId||''),[detail,setDetail]=useState(null),[notice,setNotice]=useState(''),[loading,setLoading]=useState(true),[retry,setRetry]=useState(0),[history,setHistory]=useState([]);
  const latestRun=execution.run;
  const [savingDecision,setSavingDecision]=useState(false);
@@ -91,7 +94,7 @@ export default function ServiceLeadQualificationPage(){
      setSavingDecision(false);
    }
  }
- return <PanelShell config={PANEL_CONFIG.service_provider} user={user} onLogout={async()=>{await logout();navigate(ROUTES.home,{replace:true});}} compactHeader><div className="slq-page"><Link className="slq-back" to={ROUTES.opportunities}><ArrowLeft size={16}/> Back to Opportunity Discovery History</Link><h1>{step===-1?'AI Model & Recommendation Style':['Select Service & Opportunities','AI Lead Qualification','Qualified Leads','Lead History'][step]}</h1><p>Review saved service opportunities and manage qualification.</p><div className="slq-steps"><button className={step===-1?"active":""} onClick={()=>{setStep(-1);setQuery('');}}><span>1</span>AI Model</button>{['Service & Opportunities','Qualification','Review','Lead History'].map((s,i)=><Fragment key={s}><i aria-hidden="true" className={`slq-step-line${step>=i?' is-complete':''}`}/><button key={s} disabled={i===1&&!qualifying} className={step===i?'active':''} aria-current={step===i?'step':undefined} onClick={()=>{if(i===2&&run)setRunId(run.id);setStep(i);setQuery('');}}><span>{i<step&&i<3?<Check size={15}/>:i+2}</span>{s}</button></Fragment>)}</div>{(notice||error||execution.error)&&<p role="status" className="slq-notice">{error||notice||execution.error}</p>}
+ return <PanelShell config={PANEL_CONFIG.service_provider} user={user} onLogout={async()=>{await logout();navigate(ROUTES.home,{replace:true});}} compactHeader><div className="slq-page"><Link className={fromDashboard?"slq-back slq-dashboard-back":"slq-back"} to={fromDashboard?ROUTES.dashboard:ROUTES.opportunities}><ArrowLeft size={16}/> {fromDashboard?"Back to Dashboard":"Back to Opportunity Discovery History"}</Link><h1>{step===-1?'AI Model & Recommendation Style':['Select Service & Opportunities','AI Lead Qualification','Qualified Leads','Lead History'][step]}</h1><p>Review saved service opportunities and manage qualification.</p><div className="slq-steps"><button className={step===-1?"active":""} onClick={()=>{setStep(-1);setQuery('');}}><span>1</span>AI Model</button>{['Service & Opportunities','Qualification','Review','Lead History'].map((s,i)=><Fragment key={s}><i aria-hidden="true" className={`slq-step-line${step>=i?' is-complete':''}`}/><button key={s} disabled={i===1&&!qualifying} className={step===i?'active':''} aria-current={step===i?'step':undefined} onClick={()=>{if(i===2&&run)setRunId(run.id);setStep(i);setQuery('');}}><span>{i<step&&i<3?<Check size={15}/>:i+2}</span>{s}</button></Fragment>)}</div>{(notice||error||execution.error)&&<p role="status" className="slq-notice">{error||notice||execution.error}</p>}
  {qualifying&&step!==1&&<div className="slq-notice slq-row">
    <span role="status">Qualification is running in the background.</span>
    <button className="slq-btn" type="button" onClick={()=>{setStep(1);setQuery('');}}>View progress</button>

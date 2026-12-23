@@ -1,14 +1,19 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Bookmark, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { opportunitiesService } from "../Services/opportunities.service";
 import useConfirmation from "../../../Shared_Components/useConfirmation";
+import { useDashboardOrigin } from "../../Dashboard/components/DashboardBackLink";
 
 export default function OpportunitySavedHistory({
   onNewScan, onRemove, formatDate, api = opportunitiesService,
   runLabel = "scan", itemLabel = "Opportunity", viewKey: storageKey = "gtm:opportunity-history",
 }) {
   const { confirm, confirmation } = useConfirmation();
+  const fromDashboard = useDashboardOrigin();
+  const [params, setParams] = useSearchParams();
   const [savedView] = useState(() => {
+    if (fromDashboard) return { page: Number(params.get('historyPage')), scanId: params.get('historyId') };
     try { return JSON.parse(window.localStorage.getItem(`${storageKey}:history-view`)) || {}; }
     catch { return {}; }
   });
@@ -26,6 +31,16 @@ export default function OpportunitySavedHistory({
     try { window.localStorage.setItem(`${storageKey}:history-view`, JSON.stringify({ page, scanId })); }
     catch { /* Keep history usable if browser storage is unavailable. */ }
   }, [storageKey, page, scanId]);
+
+  useEffect(() => {
+    if (!fromDashboard) return;
+    const next = new URLSearchParams(params);
+    if (page > 1) next.set('historyPage', String(page));
+    else next.delete('historyPage');
+    if (scanId) next.set('historyId', scanId);
+    else next.delete('historyId');
+    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+  }, [fromDashboard, params, setParams, page, scanId]);
 
   useEffect(() => {
     let current = true;

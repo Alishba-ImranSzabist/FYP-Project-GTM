@@ -1,15 +1,19 @@
-﻿import { request } from "../../AIRecommendations/Services/recommendationApi.service";
+import { wizardRequest as request } from '../../../utils/wizardRequest';
+const validJob = job => job && typeof job.id === 'string' && ['starting', 'running', 'completed', 'failed', 'cancelled'].includes(job.status);
+const validRun = data => data && Array.isArray(data.leads) && validJob(data.job);
+const validLatest = data => data && Array.isArray(data.leads) && (data.job === null || validJob(data.job));
+const historyShape = data => data && Array.isArray(data.scans) && typeof data.hasMore === 'boolean';
 
 import { downloadCsv } from "../../../utils/downloadCsv";
 import { businessPhones } from "../businessPhones";
 
 export const businessHistoryService = {
   async savedHistory(page) {
-    const { scans, hasMore } = await request(`/data-enrichment/saved?page=${page}`);
+    const { scans, hasMore } = await request(`/data-enrichment/saved?page=${page}`, { validate: historyShape });
     return { hasMore, scans: scans.map((scan) => ({ ...scan, service: { name: scan.title } })) };
   },
   async savedRun(id) {
-    const { title, createdAt, leads } = await request(`/data-enrichment/saved/${encodeURIComponent(id)}`);
+    const { title, createdAt, leads } = await request(`/data-enrichment/saved/${encodeURIComponent(id)}`, { validate: data => data && typeof data.title === "string" && Array.isArray(data.leads) });
     return {
       service: { name: title }, createdAt,
       results: leads.map((lead) => ({
@@ -29,24 +33,24 @@ export const businessHistoryService = {
 };
 
 export const dataEnrichmentService = {
-  startRun: (body) => request("/data-enrichment/runs", { method: "POST", body }),
-  latestRun: () => request("/data-enrichment/runs/latest"),
-  getRun: (id) => request("/data-enrichment/runs/" + encodeURIComponent(id)),
-  cancelRun: (id) => request(`/data-enrichment/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  startRun: (body) => request("/data-enrichment/runs", { method: "POST", body, validate: data => validJob(data?.job) }),
+  latestRun: () => request("/data-enrichment/runs/latest", { validate: validLatest }),
+  getRun: (id) => request("/data-enrichment/runs/" + encodeURIComponent(id), { validate: validRun, timeoutMs: 90000 }),
+  cancelRun: (id) => request(`/data-enrichment/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", validate: validRun, timeoutMs: 90000 }),
   retrySource: (id, source) => request("/data-enrichment/runs/" + encodeURIComponent(id) + "/retry", {
-    method: "POST", body: { source },
+    method: "POST", body: { source }, validate: data => validJob(data?.job), timeoutMs: 90000,
   }),
-  saveLeads: (id, selectedIds) => request("/data-enrichment/runs/" + encodeURIComponent(id) + "/save", {
-    method: "POST", body: selectedIds.length ? { selectedIds } : {},
-  }),
+  saveLeads: (id, selectedIds) => selectedIds?.length ? request("/data-enrichment/runs/" + encodeURIComponent(id) + "/save", {
+    method: "POST", body: { selectedIds }, validate: validRun, timeoutMs: 90000,
+  }) : Promise.reject(new Error("Select at least one result to save.")),
   enrich: (id, ids, options) => request(`/data-enrichment/runs/${encodeURIComponent(id)}/enrich`, {
-    method: "POST", body: { ids, options },
+    method: "POST", body: { ids, options }, validate: validRun, timeoutMs: 180000,
   }),
   emailLookup: (id, leadId, mode) => request(`/data-enrichment/runs/${encodeURIComponent(id)}/email-lookup`, {
-    method: "POST", body: { leadId, mode },
+    method: "POST", body: { leadId, mode }, validate: validRun, timeoutMs: 180000,
   }),
   saveSettings: (body) => request("/data-enrichment/sources", { method: "PUT", body }),
-  sources: () => request("/data-enrichment/sources"),
+  sources: () => request("/data-enrichment/sources", { validate: data => data && data.sources && typeof data.apolloConfigured === "boolean" }),
 
   exportLeadsCsv(leads) {
     downloadCsv("gtm-business-leads.csv",

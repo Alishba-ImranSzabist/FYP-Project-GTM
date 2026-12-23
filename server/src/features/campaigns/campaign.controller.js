@@ -17,9 +17,9 @@ export const getOne = asyncHandler(async (req, res) => {
 
 /** POST /api/campaigns */
 export const create = asyncHandler(async (req, res) => {
-  const campaign = await campaignService.createCampaign(req.user._id, req.body);
+  const { record: campaign, reused } = await campaignService.createCampaign(req.user._id, req.body);
   const message = campaign.status === "active" ? "Campaign launched." : "Draft saved.";
-  sendSuccess(res, { campaign }, message, 201);
+  sendSuccess(res, { campaign, reused }, message, reused ? 200 : 201);
 });
 
 /** PATCH /api/campaigns/:id */

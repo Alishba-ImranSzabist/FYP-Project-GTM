@@ -1,4 +1,4 @@
-import { apolloPreviewKey, businessDomain, lookupApolloContacts, pollApolloMobile, startApolloMobile } from "./apollo.js";
+import { apolloCreditMessage, apolloCreditsExhausted, apolloPreviewKey, businessDomain, lookupApolloContacts, pollApolloMobile, startApolloMobile } from "./apollo.js";
 import { getFullEnrichResult, startFullEnrich } from "./fullEnrich.js";
 import { findOpenLeadsEmail } from "./openLeads.js";
 import { env } from "../../config/env.js";
@@ -419,8 +419,8 @@ async function refreshQueuedJob(job) {
   return finishQueuedJob(job);
 }
 
-async function refreshQueuedRequest(job, active) {
-  const scope = { _id: job._id, status: "running", cancellingAt: null };
+async function refreshQueuedRequest(job, active, { cancelling = false, knownRun } = {}) {
+  const scope = { _id: job._id, status: "running", cancellingAt: cancelling ? job.cancellingAt : null };
   const requestFilter = [{ "request.key": active.key }];
   if (active.state === "starting") {
     if (Date.now() - new Date(active.startedAt ?? job.createdAt).getTime() <= unconfirmedStartWaitMs()) return;
@@ -447,7 +447,7 @@ async function refreshQueuedRequest(job, active) {
   const sourceRun = job.sourceRuns.find(({ source }) => source === active.source);
   const timedOut = Date.now() - new Date(active.startedAt ?? job.attemptStartedAt ?? job.createdAt).getTime()
     > ((active.timeoutSeconds ?? actorTimeoutSeconds()) + 300) * 1000;
-  const runResults = await Promise.allSettled([apify(`actor-runs/${idPath(active.id)}`)]);
+  const runResults = await Promise.allSettled([knownRun ? { data: knownRun } : apify(`actor-runs/${idPath(active.id)}`)]);
   const runResult = runResults[0];
   if (runResult.status === "rejected" || !runResult.value.data?.status) {
     const message = APIFY_STATUS_ISSUES[runResult.reason?.providerStatus === 402 ? 0 : 1];
@@ -494,7 +494,7 @@ async function refreshQueuedRequest(job, active) {
       datasetItems = items;
       successful = true;
     } catch (error) {
-      if (error?.providerStatus !== 402 && !timedOut) {
+      if (!cancelling && error?.providerStatus !== 402 && !timedOut) {
         await DataCollectionJob.updateOne({
           ...scope, queuedRequests: { $elemMatch: { key: active.key, state: "processing", processingAt } },
         }, { $set: { "queuedRequests.$[request].state": "running" } }, { arrayFilters: requestFilter });
@@ -565,7 +565,7 @@ async function refreshQueuedRequest(job, active) {
   const retryNoMatches = successful && searchFoundNoMatches && !existingCount && (active.attempt ?? 0) === 0 &&
     !job.queuedRequests.some((request) => request.source === source && request.emptyResultFallback);
   let fallbackActors;
-  if (run?.status === "TIMED-OUT" || transientFailure || retryNoMatches) {
+  if (!cancelling && (run?.status === "TIMED-OUT" || transientFailure || retryNoMatches)) {
     const actors = searchActors(active);
     const attempt = active.attempt ?? 0;
     if (retryActor(actors, attempt + 1)) {
@@ -750,7 +750,8 @@ const queuedSourceOutcome = (queue, entry) => sourceOutcome(
 export async function getRun(userId, id) {
   const lookup = id
     ? await DataCollectionJob.findOne({ _id: id, userId })
-    : await DataCollectionJob.findOne({ userId }).sort({ createdAt: -1, _id: -1 });
+    : await DataCollectionJob.findOne({ userId, status: activeStatus }).sort({ createdAt: -1, _id: -1 }) ||
+      await DataCollectionJob.findOne({ userId }).sort({ createdAt: -1, _id: -1 });
   if (!lookup) {
     if (id) throw ApiError.notFound("Collection run not found.");
     return { job: null, leads: [] };
@@ -792,20 +793,20 @@ async function refreshCancellation(job) {
 
   job = claimed;
   const ids = job.queuedRequests
-    ? job.queuedRequests.filter(({ state, id }) => state === "running" && id).map(({ id }) => id)
+    ? job.queuedRequests.filter(({ state, id }) => ['running', 'processing'].includes(state) && id).map(({ id }) => id)
     : [...new Set(getSourceRuns(job).filter(({ status }) => status === "running").flatMap(({ runIds }) => runIds))];
   const outcomes = await Promise.allSettled(ids.map(async (runId) => {
     const path = `actor-runs/${idPath(runId)}`;
     const { data: run } = await apify(path);
     if (!run?.status) throw new ApiError(502, "Apify returned no run status.");
-    if (!ACTOR_ACTIVE_STATES.has(run.status)) return true;
-    if (!["READY", "RUNNING"].includes(run.status)) return false;
+    if (!ACTOR_ACTIVE_STATES.has(run.status)) return run;
+    if (!["READY", "RUNNING"].includes(run.status)) return run;
     try {
       const { data: stopped } = await apify(`${path}/abort`, {});
-      return Boolean(stopped?.status && !ACTOR_ACTIVE_STATES.has(stopped.status));
+      return stopped;
     } catch (error) {
       const { data: latest } = await apify(path);
-      if (latest?.status && !ACTOR_ACTIVE_STATES.has(latest.status)) return true;
+      if (latest?.status && !ACTOR_ACTIVE_STATES.has(latest.status)) return latest;
       throw error;
     }
   }));
@@ -817,9 +818,22 @@ async function refreshCancellation(job) {
   }
   const starting = job.queuedRequests?.some((request) => request.state === "starting" &&
     checkAt.getTime() - new Date(request.startedAt ?? job.createdAt).getTime() <= unconfirmedStartWaitMs());
-  if (starting || outcomes.some(({ status, value }) => status === "rejected" || !value)) {
+  if (starting || outcomes.some(({ status, value }) => status === "rejected" || !value?.status || ACTOR_ACTIVE_STATES.has(value.status))) {
     return (await DataCollectionJob.findOneAndUpdate(check, { $unset: { cancelCheckAt: "" } },
       { returnDocument: "after" })) ?? DataCollectionJob.findById(job._id);
+  }
+  // A source may finish between the previous poll and the cancellation click.
+  // Save its completed dataset under the cancellation claim without starting any fallback.
+  for (const [index, outcome] of outcomes.entries()) {
+    if (outcome.value?.status !== 'SUCCEEDED' || !job.queuedRequests) continue;
+    const current = await DataCollectionJob.findById(job._id);
+    const request = current?.queuedRequests?.find(item => item.id === ids[index] && ['running', 'processing'].includes(item.state));
+    if (!request) continue;
+    if (request.state === 'processing') {
+      await DataCollectionJob.updateOne({ ...check, queuedRequests: { $elemMatch: { key: request.key, state: 'processing' } } },
+        { $set: { 'queuedRequests.$[request].state': 'running' } }, { arrayFilters: [{ 'request.key': request.key }] });
+    }
+    await refreshQueuedRequest(current, { ...request, state: 'running' }, { cancelling: true, knownRun: outcome.value });
   }
   return (await DataCollectionJob.findOneAndUpdate(check, {
     $unset: { cancellingAt: "", cancelCheckAt: "" },
@@ -846,6 +860,19 @@ export async function cancelRun(userId, id) {
 }
 
 export async function enrichReviewedLeads(userId, id, ids, options) {
+  const until = new Date(Date.now() + 5 * 60_000);
+  const claim = await DataCollectionJob.findOneAndUpdate({ _id: id, userId, reviewRequired: true, status: { $in: ['completed', 'cancelled'] },
+    $or: [{ apolloLockUntil: null }, { apolloLockUntil: { $lt: new Date() } }],
+  }, { $set: { apolloLockUntil: until } }, { returnDocument: 'after' });
+  if (!claim) {
+    if (!await DataCollectionJob.exists({ _id: id, userId })) throw ApiError.notFound('Collection run not found.');
+    throw ApiError.conflict('Wait for collection to finish or for the current Apollo lookup to complete.');
+  }
+  try { return await enrichApolloBatch(userId, id, ids, options); }
+  finally { await DataCollectionJob.updateOne({ _id: id, userId, apolloLockUntil: until }, { $unset: { apolloLockUntil: '' } }); }
+}
+
+async function enrichApolloBatch(userId, id, ids, options) {
   const { job, leads } = await getRun(userId, id);
   if (!["completed", "cancelled"].includes(job.status) || !job.reviewRequired) {
     throw ApiError.conflict("Wait for collection to finish before enriching results.");
@@ -856,12 +883,13 @@ export async function enrichReviewedLeads(userId, id, ids, options) {
   const contacts = await lookupApolloContacts(records, options, fetch, job.location ?? "");
   const updates = Object.fromEntries(records.flatMap((record, index) => {
     const contact = contacts[index];
-    const { apolloMobileLookup, apolloDirectPhones, emailLookup, ...fields } = contact;
+    const { apolloMobileLookup, apolloDirectPhones, emailLookup, message, errorCode, ...fields } = contact;
     const path = `apolloPreview.${apolloPreviewKey(record.id)}`;
     return Object.entries({
       ...fields,
       ...(contact.email && { emailSource: contact.emailSource || "Apollo", emailStatus: contact.emailStatus || "verified" }),
-    }).filter(([, value]) => value != null && value !== "").map(([key, value]) => [`${path}.${key}`, value]);
+    }).filter(([, value]) => value != null && value !== "").map(([key, value]) => [`${path}.${key}`, value])
+      .concat([[`${path}.message`, message || ""], [`${path}.errorCode`, errorCode || ""]]);
   }));
   const updated = await DataCollectionJob.updateOne({ _id: id, userId, status: { $in: ["completed", "cancelled"] } }, { $set: updates });
   if (!updated.matchedCount) throw ApiError.conflict("This collection changed or expired during lookup.");
@@ -885,7 +913,7 @@ export async function enrichReviewedLeads(userId, id, ids, options) {
           ? { ...lookup, personId, nextPollAt: Date.now() + 15000, message: "Checking Apollo for direct numbers…" }
           : { ...lookup, message: "Apollo could not start a direct number lookup for this contact." };
       } catch (error) {
-        lookup = { status: "unavailable", message: error.status === 403
+        lookup = { status: "unavailable", message: apolloCreditsExhausted(error) ? apolloCreditMessage : error.status === 403
           ? "Apollo API key or plan does not allow mobile enrichment."
           : "Apollo could not confirm the mobile lookup. Check Apollo usage before retrying." };
       }
@@ -986,7 +1014,9 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
     return outcome("needs-review", "FullEnrich needs a LinkedIn person profile or a full name and company.");
   }
   if (!requestId) {
-    const claim = await DataCollectionJob.updateOne({ ...owner, [runPath]: { $exists: false } }, { $set: { [runPath]: "starting" } });
+    const claim = await DataCollectionJob.updateOne({ ...owner, [runPath]: { $exists: false } }, { $set: { [runPath]: "starting",
+      [`${contactPath}.emailLookup`]: { source, field, status: 'unavailable', message: 'FullEnrich start is awaiting confirmation. Check usage before another lookup if interrupted.' },
+    } });
     if (!claim.matchedCount) return getRun(userId, id);
     requestId = "starting";
     let startedId;
@@ -994,7 +1024,7 @@ export async function enrichBusinessEmail(userId, id, leadId, mode) {
       startedId = await startFullEnrich(profile ? { linkedin_url: profile } : {
         first_name: first, last_name: last.join(" "), ...(domain ? { domain } : { company_name: company }),
       }, field);
-    } catch (error) { return outcome("unavailable", error.message, {}, true); }
+    } catch (error) { return outcome("unavailable", error.statusCode === 502 ? 'The FullEnrich start was not confirmed. Check usage before retrying.' : error.message, {}, error.statusCode !== 502); }
     await DataCollectionJob.updateOne({ ...owner, [runPath]: requestId }, {
       $set: {
         ...Object.fromEntries(Object.entries(savedContact ?? {}).map(([name, value]) => [`${contactPath}.${name}`, value])),

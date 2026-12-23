@@ -4,7 +4,7 @@ import { env } from "../../config/env.js";
 import { apifySources, deepmineInstagram } from "../dataEnrichment/apifySources.js";
 import { ServiceListing } from "../serviceListings/serviceListing.model.js";
 import { OpportunityScan, OpportunityScraperSettings } from "./opportunity.models.js";
-import { getOpportunityScan, startOpportunityScan } from "./opportunity.service.js";
+import { cancelOpportunityScan, getOpportunityScan, startOpportunityScan } from "./opportunity.service.js";
 
 const userId = "000000000000000000000001";
 const serviceId = "000000000000000000000002";
@@ -23,7 +23,8 @@ function mockScanStorage(t, { settings = {} } = {}) {
     state = new OpportunityScan({ ...input, _id: scanId }).toObject();
     return read();
   });
-  t.mock.method(OpportunityScan, "findOne", async () => read());
+  t.mock.method(OpportunityScan, "findOne", async (query) => String(query.userId) === userId ? read() : null);
+  t.mock.method(OpportunityScan, "exists", async () => state.cancellingAt ? { _id: scanId } : null);
   t.mock.method(OpportunityScan, "findOneAndUpdate", async (_query, update) => {
     if (state.pollLockUntil) return null;
     Object.assign(state, update.$set);
@@ -39,9 +40,10 @@ function mockScanStorage(t, { settings = {} } = {}) {
   const token = env.apify.token;
   env.apify.token = "mock-token";
   t.after(() => { env.apify.token = token; });
+  return () => state;
 }
 
-function mockApify(t, fixtures, blocked = () => false) {
+function mockApify(t, fixtures, blocked = () => false, { aborts = [], abortStatus = () => "ABORTED" } = {}) {
   const starts = [];
   t.mock.method(globalThis, "fetch", async (value, options) => {
     const url = new URL(value);
@@ -55,8 +57,16 @@ function mockApify(t, fixtures, blocked = () => false) {
       if (blocked(id)) return Response.json({ error: { type: "concurrent-runs-limit-exceeded" } }, { status: 402 });
       return Response.json({ data: { id, status: "RUNNING" } });
     }
-    assert.equal(options.method, "GET");
     const fixture = fixtures.get(id);
+    if (url.pathname.endsWith("/abort")) {
+      assert.equal(options.method, "POST");
+      aborts.push(id);
+      const status = abortStatus(id);
+      if (typeof status === "number") return Response.json({ error: { message: "Abort denied" } }, { status });
+      fixture.status = status;
+      return Response.json({ data: { status, defaultDatasetId: id } });
+    }
+    assert.equal(options.method, "GET");
     if (collection === "actor-runs") {
       return Response.json({ data: { status: fixture.status ?? "SUCCEEDED", defaultDatasetId: id } });
     }
@@ -152,4 +162,58 @@ test("tries the Google fallback after an empty dataset and bounds retries while 
   assert.equal(starts.length, googleFallback ? 7 : 6);
   assert.equal(current.results.length, googleFallback ? 1 : 0);
   assert.equal(current.sourceProgress.find(({ source }) => source === "linkedin").status, "failed");
+});
+
+test("cancel stops live actors, prevents capacity retries, preserves completed results and is idempotent", async (t) => {
+  mockScanStorage(t);
+  const fixtures = new Map([
+    [google, { rows: [{ organicResults: [googleItem] }] }],
+    [linkedin, { rows: [] }],
+    [instagram, { status: "RUNNING", rows: [] }],
+  ]);
+  const aborts = [];
+  const starts = mockApify(t, fixtures, (id) => id === linkedin, { aborts, abortStatus: () => "ABORTING" });
+  await startOpportunityScan(userId, serviceId, 9);
+  const before = await getOpportunityScan(userId, scanId);
+  assert.equal(before.results.length, 1);
+  const stopping = await cancelOpportunityScan(userId, scanId);
+  assert.equal(stopping.status, "running");
+  assert.equal(stopping.cancelling, true);
+  assert.deepEqual(aborts, [instagram]);
+  fixtures.get(instagram).status = "ABORTED";
+  const cancelled = await getOpportunityScan(userId, scanId);
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.cancelling, false);
+  assert.equal(cancelled.results.length, 1);
+  assert.deepEqual(cancelled.sourceProgress.map(({ status }) => status), ["completed", "cancelled", "cancelled"]);
+  assert.equal(starts.length, 3);
+  assert.equal((await cancelOpportunityScan(userId, scanId)).status, "cancelled");
+  assert.equal(aborts.length, 1);
+  await assert.rejects(cancelOpportunityScan("000000000000000000000099", scanId), { statusCode: 404 });
+});
+
+test("cancel waits for an in-flight poll lock and recovers from an Apify permission error", async (t) => {
+  const state = mockScanStorage(t);
+  const aborts = [];
+  let denied = true;
+  const fixtures = new Map([
+    [google, { rows: [{ organicResults: [googleItem] }] }],
+    [linkedin, { status: "RUNNING", rows: [] }],
+    [instagram, { status: "RUNNING", rows: [] }],
+  ]);
+  const starts = mockApify(t, fixtures, () => false, { aborts, abortStatus: () => denied ? 403 : "ABORTED" });
+  await startOpportunityScan(userId, serviceId, 9);
+  state().pollLockUntil = new Date(Date.now() + 60_000);
+  const waiting = await cancelOpportunityScan(userId, scanId);
+  assert.equal(waiting.cancelling, true);
+  assert.equal(aborts.length, 0);
+  state().pollLockUntil = null;
+  const rejected = await getOpportunityScan(userId, scanId);
+  assert.equal(rejected.cancelling, true);
+  assert.match(rejected.errorMessage, /denied cancellation/);
+  denied = false;
+  const cancelled = await getOpportunityScan(userId, scanId);
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.results.length, 1, "collect a source that completed before cancellation");
+  assert.equal(starts.length, 3, "never launch a fallback after cancellation");
 });

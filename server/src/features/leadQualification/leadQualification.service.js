@@ -172,7 +172,7 @@ async function loadContext(userId, role, runId) {
     if (!recommendation) throw ApiError.conflict("Approve and save the campaign AI recommendation before qualifying its leads.");
     return { runId: job._id, contextId: campaign._id, title: campaign.name || job.keyword || "Business campaign", context: campaign, recommendation };
   }
-  const scan = await OpportunityScan.findOne({ _id: runId, userId, status: "completed" }).lean();
+  const scan = await OpportunityScan.findOne({ _id: runId, userId, status: { $in: ["completed", "cancelled"] } }).lean();
   if (!scan || !scan.results.some((item) => item.saved)) throw ApiError.notFound("Saved completed service opportunity scan not found.");
   const service = await ServiceListing.findOne({ _id: scan.serviceId, userId }).lean();
   if (!service) throw ApiError.notFound("Service setup for this opportunity scan was not found.");

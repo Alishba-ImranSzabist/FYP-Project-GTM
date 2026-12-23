@@ -1,12 +1,26 @@
-import { CheckCircle2, Info, Sparkles } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Info, Sparkles } from "lucide-react";
+import { useEffect, useState } from 'react';
+import { request } from '../../AIRecommendations/Services/recommendationApi.service';
+import Button from "../../../Shared_Components/Button";
 import AIModelManagementLayout from "../components/AIModelManagementLayout";
 import ConfigurationCard from "../components/ConfigurationCard";
 import { AI_MODEL_MANAGEMENT_OPTIONS } from "../aiModelManagementConfig";
 import { ROUTES } from "../../../constants/routes";
 
 export default function AIModelManagementPage() {
+  const [primary, setPrimary] = useState('Loading model…');
+  useEffect(() => {
+    let live = true;
+    request('/ai-recommendations/admin/model').then(settings => {
+      if (live) setPrimary(settings?.models?.find(model => model.enabled)?.label || 'No enabled model');
+    }).catch(() => { if (live) setPrimary('Model settings unavailable'); });
+    return () => { live = false; };
+  }, []);
   return (
     <AIModelManagementLayout>
+      <Button variant="ghost" size="sm" icon={ArrowLeft} to={ROUTES.dashboard} className="aimm-back-link">
+        Back to Dashboard
+      </Button>
       <div className="pnl__head aimm-landing-heading">
         <div className="pnl__head-text">
           <span className="pnl__eyebrow">PLATFORM CONTROL CENTER</span>
@@ -23,7 +37,7 @@ export default function AIModelManagementPage() {
           <p>View the current model and runtime limits in AI Provider Configuration.</p>
         </div>
         <div className="aimm-routing-pills">
-          <span><b>Fast</b> Gemini Flash</span>
+          <span>{primary}</span>
         </div>
       </section>
 

@@ -6,6 +6,7 @@ import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import FormAlert from "../../Auth/components/FormAlert";
 import useAuth from "../../Auth/Hooks/useAuth";
 import PanelShell from "../../Panel/components/PanelShell";
+import DashboardBackLink from "../../Dashboard/components/DashboardBackLink";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import ServiceCard from "../components/ServiceCard";
 import useServiceListings from "../Hooks/useServiceListings";
@@ -25,7 +26,7 @@ export default function ServicesPage() {
   const [flash] = useState(location.state?.notice || "");
   const [syncWarning] = useState(location.state?.syncWarning || "");
   useEffect(() => {
-    if (location.state?.notice || location.state?.syncWarning) navigate(location.pathname, { replace: true, state: null });
+    if (location.state?.notice || location.state?.syncWarning) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
   }, [location, navigate]);
 
   const list = useServiceListings({ initialNotice: flash });
@@ -38,6 +39,7 @@ export default function ServicesPage() {
 
   return (
     <PanelShell config={config} user={user} onLogout={handleLogout}>
+      <DashboardBackLink />
       <div className="pnl__head">
         <div className="pnl__head-text">
           <h1>My Services</h1>
@@ -50,6 +52,7 @@ export default function ServicesPage() {
 
       <FormAlert tone="success" message={list.notice} />
       <FormAlert message={list.error || syncWarning} />
+      {list.loadFailed && <Button variant="outline" size="sm" onClick={list.retry}>Retry</Button>}
 
       {list.loading ? (
         <div className="cmp-list" aria-busy="true" aria-label="Loading services">
@@ -60,7 +63,7 @@ export default function ServicesPage() {
             </div>
           ))}
         </div>
-      ) : list.services.length === 0 ? (
+      ) : list.loadFailed ? null : list.services.length === 0 ? (
         <section className="pnl-card cmp-empty">
           <span className="cmp-empty__icon">
             <Briefcase size={22} aria-hidden="true" />

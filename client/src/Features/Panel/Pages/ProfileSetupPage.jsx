@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
 import { ArrowLeft, CheckCircle2, Circle, Plane } from "lucide-react";
 import { Navigate } from "react-router-dom";
 import BrandMark from "../../../Shared_Components/BrandMark";
 import Button from "../../../Shared_Components/Button";
 import { ROUTES } from "../../../constants/routes";
 import useAuth from "../../Auth/Hooks/useAuth";
-import { ROLE_PROFILE_CONFIG } from "../roleProfile";
-import { profileService } from "../Services/profile.service";
+import { profileProgress, ROLE_PROFILE_CONFIG } from "../roleProfile";
+import useRoleProfile from "../Hooks/useRoleProfile";
+import FormAlert from "../../Auth/components/FormAlert";
 import ProfileEditCard from "../components/ProfileEditCard";
 import "../../Auth/Auth.css";
 import "../Panel.css";
@@ -18,39 +18,14 @@ import "../Panel.css";
  */
 export default function ProfileSetupPage() {
   const { user, loading } = useAuth();
-  const [roleProfile, setRoleProfile] = useState(null);
-  const [loadingProfile, setLoadingProfile] = useState(true);
-  const [savedOnce, setSavedOnce] = useState(false);
-
   const config = user ? ROLE_PROFILE_CONFIG[user.role] : undefined;
-
-  useEffect(() => {
-    if (!config) {
-      setLoadingProfile(false);
-      return undefined;
-    }
-    let active = true;
-    profileService
-      .getRoleProfile()
-      .then((data) => active && setRoleProfile(data.profile ?? null))
-      .catch(() => {})
-      .finally(() => active && setLoadingProfile(false));
-    return () => {
-      active = false;
-    };
-  }, [config]);
+  const { profile: roleProfile, setProfile: setRoleProfile, loading: loadingProfile, error: profileError, retry } = useRoleProfile(user?.id, Boolean(config));
 
   if (loading) return null;
   if (!user) return <Navigate to={ROUTES.login} replace />;
   if (!config) return <Navigate to={ROUTES.dashboard} replace />;
 
-  const roleCompletion = config.profileCompletion(roleProfile);
-  const steps = [
-    { label: "Account details", done: Boolean(user.fullName && user.email) },
-    { label: "Profile photo", done: Boolean(user.avatar), optional: true },
-    { label: config.editTitle, done: roleCompletion.done === roleCompletion.total },
-  ];
-  const percent = Math.round((steps.filter((s) => s.done).length / steps.length) * 100);
+  const { steps, percent } = profileProgress(user, config, roleProfile);
 
   return (
     <div className="prof">
@@ -73,7 +48,7 @@ export default function ProfileSetupPage() {
           </p>
         </div>
 
-        <section className="prof__card prof__progress" aria-label="Setup progress">
+        {!loadingProfile && !profileError && <section className="prof__card prof__progress" aria-label="Setup progress">
           <div className="prof__progress-top">
             <div className="prof__card-head-text">
               <h2 className="prof__card-title">Profile completion</h2>
@@ -108,7 +83,7 @@ export default function ProfileSetupPage() {
               </li>
             ))}
           </ul>
-        </section>
+        </section>}
 
         {loadingProfile ? (
           <section className="prof__card" aria-busy="true" aria-label="Loading your profile">
@@ -117,6 +92,11 @@ export default function ProfileSetupPage() {
             <span className="prof__skeleton prof__skeleton--short" />
             <span className="prof__skeleton" />
           </section>
+        ) : profileError ? (
+          <section className="prof__card">
+            <FormAlert message={profileError} />
+            <div className="prof__actions"><Button variant="outline" onClick={retry}>Try again</Button></div>
+          </section>
         ) : (
           <ProfileEditCard
             initialProfile={roleProfile}
@@ -124,13 +104,12 @@ export default function ProfileSetupPage() {
             submitLabel="Save profile"
             onSaved={(p) => {
               setRoleProfile(p);
-              setSavedOnce(true);
               window.scrollTo({ top: 0, behavior: "smooth" });
             }}
           />
         )}
 
-        {savedOnce && (
+        {roleProfile && !loadingProfile && !profileError && (
           <div className="prof__setup-cta">
             <Button variant="primary" size="lg" arrow icon={Plane} to={ROUTES.dashboard}>
               Go to my dashboard

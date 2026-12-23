@@ -9,6 +9,7 @@ import {
   validateActivate, validateChanged, validateDraft, validateStep,
 } from "../serviceListingForm";
 import { serviceListingService } from "../Services/serviceListing.service";
+import { preferLocalDraft, draftCreationId } from "../../../utils/wizardDraftRecovery";
 
 const LAST_STEP = STEPS.length - 1;
 
@@ -47,6 +48,7 @@ export default function useServiceWizard(serviceId) {
   const [formError, setFormError] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [savedStatus, setSavedStatus] = useState("draft");
   const [saveStatus, setSaveStatus] = useState("");
@@ -54,6 +56,10 @@ export default function useServiceWizard(serviceId) {
   const initialized = useRef(false);
   const dirty = useRef(false);
   const serverId = useRef(serviceId || null);
+  const creationId = useRef(null);
+  const serverUpdatedAt = useRef(null);
+  const statusRef = useRef(savedStatus);
+  statusRef.current = savedStatus;
   const lastSynced = useRef("");
   const saveQueue = useRef(Promise.resolve());
   const autosaveTimer = useRef(null);
@@ -71,6 +77,8 @@ export default function useServiceWizard(serviceId) {
     dirty.current = false;
     finalizing.current = false;
     serverId.current = serviceId || null;
+    creationId.current = null;
+    serverUpdatedAt.current = null;
     lastSynced.current = "";
     clearTimeout(autosaveTimer.current);
     setLoading(true);
@@ -80,37 +88,55 @@ export default function useServiceWizard(serviceId) {
     async function init() {
       try {
         const cached = readCache(key);
+        creationId.current = cached?.creationId || draftCreationId();
         if (isEdit) {
           const { service } = await serviceListingService.get(serviceId);
           if (!alive) return;
           const serverValues = fromService(service);
           const serverStep = service.wizardStep ?? 0;
           const serverSnapshot = snapshotOf(serverValues, serverStep);
+          serverUpdatedAt.current = service.updatedAt;
           lastSynced.current = serverSnapshot;
           const newCache = service.status === "draft"
             ? readCache(`gtm:service:unfinished:${ownerId}:new`) : null;
           const relevantCache = [cached, newCache?.serverId === serviceId ? newCache : null]
             .filter(Boolean).sort((a, b) => b.savedAt - a.savedAt)[0];
-          const localIsNewer = relevantCache && relevantCache.savedAt > new Date(service.updatedAt || 0).getTime();
+          const localIsNewer = preferLocalDraft(relevantCache, service.updatedAt);
           const restored = localIsNewer ? relevantCache.values : serverValues;
           const restoredStep = localIsNewer ? relevantCache.stepIndex : serverStep;
           setValues(restored);
           setStepIndex(Math.max(0, Math.min(LAST_STEP, restoredStep || 0)));
           setSavedStatus(service.status);
+          statusRef.current = service.status;
           dirty.current = Boolean(localIsNewer && snapshotOf(restored, restoredStep) !== serverSnapshot);
         } else {
           // If this browser has an unfinished unsynced draft, recover it first.
-          if (!forceFresh && cached) {
+          setSavedStatus("draft");
+          statusRef.current = "draft";
+          if (cached) {
             if (cached.serverId) {
-              const result = await serviceListingService.get(cached.serverId).catch(() => null);
+              let result;
+              try { result = await serviceListingService.get(cached.serverId); }
+              catch (error) {
+                if (!alive) return;
+                if (error.status !== 404) {
+                  serverId.current = cached.serverId;
+                  serverUpdatedAt.current = cached.serverUpdatedAt;
+                  setValues(cached.values);
+                  setStepIndex(Math.max(0, Math.min(LAST_STEP, cached.stepIndex || 0)));
+                  dirty.current = true;
+                  return;
+                }
+              }
               if (!alive) return;
               if (result?.service?.status === "draft") {
                 // Keep unsynced browser changes rather than redirect to the older server copy.
                 serverId.current = cached.serverId;
                 const serverValues = fromService(result.service);
                 const serverStep = result.service.wizardStep ?? 0;
+                serverUpdatedAt.current = result.service.updatedAt;
                 lastSynced.current = snapshotOf(serverValues, serverStep);
-                const cacheIsNewer = cached.savedAt > new Date(result.service.updatedAt || 0).getTime();
+                const cacheIsNewer = preferLocalDraft(cached, result.service.updatedAt);
                 const chosenValues = cacheIsNewer ? cached.values : serverValues;
                 const chosenStep = cacheIsNewer ? cached.stepIndex : serverStep;
                 setValues(chosenValues);
@@ -120,26 +146,27 @@ export default function useServiceWizard(serviceId) {
               }
               // The cached service was activated/deleted; don't overwrite it with a draft.
               clearCache(key);
+              creationId.current = draftCreationId();
             }
             if (!cached.serverId) {
               setValues(cached.values);
               setStepIndex(Math.max(0, Math.min(LAST_STEP, cached.stepIndex || 0)));
               dirty.current = true;
+              return;
             }
-          } else {
-            if (!forceFresh) {
-              const recent = await serviceListingService.recentDraft().catch(() => ({ service: null }));
-              if (!alive) return;
-              if (recent.service?.id) {
-                navigate(ROUTES.serviceEdit.replace(":id", recent.service.id), { replace: true });
-                return;
-              }
-            }
-            const profileData = await profileService.getRoleProfile().catch(() => null);
-            if (!alive) return;
-            setValues(fromService(null, { portfolioLink: profileData?.profile?.portfolio?.[0] || "" }));
-            setStepIndex(0);
           }
+          if (!forceFresh) {
+            const recent = await serviceListingService.recentDraft();
+            if (!alive) return;
+            if (recent.service?.id) {
+              navigate(ROUTES.serviceEdit.replace(":id", recent.service.id), { replace: true, state: location.state });
+              return;
+            }
+          }
+          const profileData = await profileService.getRoleProfile().catch(() => null);
+          if (!alive) return;
+          setValues(fromService(null, { portfolioLink: profileData?.profile?.portfolio?.[0] || "" }));
+          setStepIndex(0);
         }
       } catch (error) {
         if (alive) setLoadError(error.message || "Could not load your service.");
@@ -149,18 +176,18 @@ export default function useServiceWizard(serviceId) {
     }
     init();
     return () => { alive = false; clearTimeout(autosaveTimer.current); };
-  }, [serviceId, isEdit, forceFresh, key, ownerId, navigate]);
+  }, [serviceId, isEdit, forceFresh, key, ownerId, navigate, loadAttempt]);
 
   // Keep latest browser copy as soon as fields change, even if offline.
   useEffect(() => {
     if (!initialized.current || loading || !dirty.current) return;
     liveSnapshot.current = snapshotOf(values, stepIndex);
-    writeCache(key, { values, stepIndex, serverId: serverId.current, savedAt: Date.now() });
+    writeCache(key, { values, stepIndex, serverId: serverId.current, creationId: creationId.current, serverUpdatedAt: serverUpdatedAt.current, pending: snapshotOf(values, stepIndex) !== lastSynced.current, savedAt: Date.now() });
   }, [values, stepIndex, loading, key]);
 
   const enqueueDraft = useCallback((draftValues, draftStep) => {
     const fingerprint = snapshotOf(draftValues, draftStep);
-    if (finalizing.current || savedStatus !== "draft") return Promise.resolve(false);
+    if (finalizing.current || statusRef.current !== "draft") return Promise.resolve(false);
     if (fingerprint === lastSynced.current && serverId.current) return Promise.resolve(true);
     setSaveStatus("saving");
 
@@ -169,12 +196,13 @@ export default function useServiceWizard(serviceId) {
       const payload = toPayload(draftValues, "draft", draftStep);
       const result = serverId.current
         ? await serviceListingService.update(serverId.current, payload)
-        : await serviceListingService.create(payload);
+        : await serviceListingService.create({ ...payload, creationId: creationId.current });
       serverId.current = result.service?.id || serverId.current;
+      serverUpdatedAt.current = result.service.updatedAt;
       lastSynced.current = fingerprint;
       // Update only the ID, never overwrite newer browser edits with an older network response.
       const current = readCache(key);
-      if (current) writeCache(key, { ...current, serverId: serverId.current });
+      if (current && (current.creationId === creationId.current || current.serverId === serverId.current)) writeCache(key, { ...current, serverId: serverId.current, serverUpdatedAt: serverUpdatedAt.current, pending: snapshotOf(current.values, current.stepIndex) !== fingerprint });
       if (liveSnapshot.current === fingerprint) setSaveStatus("saved");
       return true;
     }).catch((error) => {
@@ -184,7 +212,13 @@ export default function useServiceWizard(serviceId) {
     });
     saveQueue.current = operation;
     return operation;
-  }, [key, savedStatus]);
+  }, [key]);
+
+  useEffect(() => () => {
+    clearTimeout(autosaveTimer.current);
+    if (initialized.current && dirty.current && !finalizing.current && statusRef.current === 'draft' &&
+        !Object.keys(validateDraft(valuesRef.current)).length) void enqueueDraft(valuesRef.current, stepRef.current);
+  }, [enqueueDraft]);
 
   useEffect(() => {
     if (!initialized.current || loading || !dirty.current || savedStatus !== "draft" || finalizing.current) return;
@@ -207,7 +241,7 @@ export default function useServiceWizard(serviceId) {
     const updated = { ...valuesRef.current, [name]: value };
     valuesRef.current = updated;
     liveSnapshot.current = snapshotOf(updated, stepRef.current);
-    writeCache(key, { values: updated, stepIndex: stepRef.current, serverId: serverId.current, savedAt: Date.now() });
+    writeCache(key, { values: updated, stepIndex: stepRef.current, serverId: serverId.current, creationId: creationId.current, serverUpdatedAt: serverUpdatedAt.current, pending: true, savedAt: Date.now() });
     setValues(updated);
     setErrors((old) => {
       const next = { ...old, [name]: validateChanged(name, updated)[name] };
@@ -222,7 +256,7 @@ export default function useServiceWizard(serviceId) {
     dirty.current = true;
     stepRef.current = next;
     liveSnapshot.current = snapshotOf(valuesRef.current, next);
-    writeCache(key, { values: valuesRef.current, stepIndex: next, serverId: serverId.current, savedAt: Date.now() });
+    writeCache(key, { values: valuesRef.current, stepIndex: next, serverId: serverId.current, creationId: creationId.current, serverUpdatedAt: serverUpdatedAt.current, pending: true, savedAt: Date.now() });
     setStepIndex(next);
     setFormError("");
   };
@@ -258,10 +292,12 @@ export default function useServiceWizard(serviceId) {
     return enqueueDraft(currentValues, currentStep);
   };
 
-  const leave = async () => {
+  const leave = async (destination = ROUTES.services) => {
     setSaving(true);
     const persisted = await flushDraft();
-    navigate(ROUTES.services, {
+    if (persisted && savedStatus === 'draft') clearCache(key);
+    finalizing.current = true;
+    navigate(destination, {
       state: {
         notice: dirty.current && savedStatus === "draft" && persisted
           ? "Your unfinished service was saved as a draft." : "",
@@ -273,7 +309,8 @@ export default function useServiceWizard(serviceId) {
   };
 
   const save = async (status) => {
-    const found = status === "active" ? validateActivate(values) : validateDraft(values);
+    if (finalizing.current) return;
+    const found = status === "active" ? validateActivate(valuesRef.current) : validateDraft(valuesRef.current);
     if (Object.keys(found).length) {
       showErrors(found, "Please fix the highlighted fields.");
       return;
@@ -287,7 +324,7 @@ export default function useServiceWizard(serviceId) {
       const payload = toPayload(valuesRef.current, status, stepRef.current);
       const result = serverId.current
         ? await serviceListingService.update(serverId.current, payload)
-        : await serviceListingService.create(payload);
+        : await serviceListingService.create({ ...payload, creationId: creationId.current });
       serverId.current = result.service?.id || serverId.current;
       clearCache(key);
       const newKey = `gtm:service:unfinished:${ownerId}:new`;
@@ -295,7 +332,7 @@ export default function useServiceWizard(serviceId) {
       navigate(ROUTES.services, {
         state: { notice: status === "draft" ? "Draft saved."
           : savedStatus === "paused" ? "Changes saved. Matching remains paused."
-          : "Service saved. The AI is finding matches." },
+          : "Service saved. Ready for opportunity discovery." },
       });
     } catch (err) {
       const serverErrors = normalizeErrors(err.fieldErrors);
@@ -316,9 +353,9 @@ export default function useServiceWizard(serviceId) {
 
   return {
     step: STEPS[stepIndex], stepIndex, isLastStep: stepIndex === LAST_STEP,
-    values, errors, formError, loading, loadError, saving, saveLabel,
+    values, errors, formError, loading, loadError, retryLoad: () => setLoadAttempt(attempt => attempt + 1), saving, saveLabel,
     isEdit, canSaveDraft: !editingMatched,
-    finishLabel: editingMatched ? "Save changes" : "Save & find AI matches",
+    finishLabel: editingMatched ? "Save changes" : "Save & enable matching",
     setValue, handleChange, goNext, goBack, goTo, save, flushDraft, leave,
   };
 }

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft } from "lucide-react";
 import Button from "../../../Shared_Components/Button";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import FormAlert from "../../Auth/components/FormAlert";
@@ -25,8 +26,14 @@ const CampaignLocationPicker = lazy(() => import("../../Campaigns/components/Cam
  */
 export default function ServiceWizardPage() {
   const { id } = useParams(); // undefined on /services/new
+  const { user } = useAuth();
+  return <ServiceWizard key={`${user?.id || user?._id}:${id || 'new'}`} id={id} />;
+}
+
+function ServiceWizard({ id }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const fromDashboard = useLocation().state?.fromDashboard === true;
   const wizard = useServiceWizard(id);
   const config = PANEL_CONFIG[USER_ROLES.serviceProvider];
   const [locationPickerOpen, setLocationPickerOpen] = useState(false);
@@ -103,6 +110,11 @@ export default function ServiceWizardPage() {
         </Suspense>
       )}
       <div className="cmp-wizard svc-wizard" hidden={locationPickerOpen}>
+        {(!id || fromDashboard) && <Button type="button" variant="ghost" size="sm" icon={ArrowLeft}
+          className="cmp-dashboard-back" onClick={() => wizard.loadError ? navigate(ROUTES.dashboard) : wizard.leave(ROUTES.dashboard)}
+          disabled={saving || wizard.loading}>
+          Back to Dashboard
+        </Button>}
         {wizard.loading ? (
           <section className="pnl-card" aria-busy="true" aria-label="Loading service">
             <span className="prof__skeleton prof__skeleton--title" />
@@ -113,6 +125,7 @@ export default function ServiceWizardPage() {
           <>
             <FormAlert message={wizard.loadError} />
             <div>
+              <Button variant="outline" size="sm" onClick={wizard.retryLoad}>Retry</Button>
               <Button variant="outline" size="sm" to={ROUTES.services}>
                 Back to my services
               </Button>
@@ -134,7 +147,7 @@ export default function ServiceWizardPage() {
 
               <div className="cmp-actions">
                 {stepIndex === 0 ? (
-                  <Button type="button" variant="ghost" size="sm" onClick={wizard.leave} disabled={saving}>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => wizard.leave()} disabled={saving}>
                     Back to services
                   </Button>
                 ) : (

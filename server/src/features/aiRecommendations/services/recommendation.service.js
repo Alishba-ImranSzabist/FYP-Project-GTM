@@ -9,7 +9,7 @@ import { buildRecommendationPrompts } from "./context/promptBuilder.service.js";
 import { generateWithSelectedProvider, selectGeminiModels } from "./providers/aiProvider.service.js";
 import { generateQwenRecommendation } from "./providers/qwenRecommendation.service.js";
 import { getGeminiModels } from "./admin/geminiModels.service.js";
-import { normalizeRecommendationOutput, parseJsonObject } from "./recommendationOutput.service.js";
+import { assertRecommendationContent, normalizeRecommendationOutput, parseJsonObject } from "./recommendationOutput.service.js";
 import { getOrCreateRecommendationConfig } from "./admin/recommendationConfig.service.js";
 
 export function serializeRecommendation(document) {
@@ -48,9 +48,10 @@ export function serializeRecommendation(document) {
 }
 
 const pendingGenerations = new Map();
+const requestKey = (userId, requestId) => `${userId}:${requestId.toLowerCase()}`;
 
 export async function generateCampaignRecommendation(userId, input) {
-  const key = JSON.stringify([String(userId), input.campaignId, input.model, input.geminiModel ?? "auto", input.recommendationStyle, input.previousRecommendationId]);
+  const key = input.requestId ? requestKey(userId, input.requestId) : JSON.stringify([String(userId), input.campaignId, input.model, input.geminiModel ?? "auto", input.recommendationStyle, input.previousRecommendationId]);
   const pending = pendingGenerations.get(key);
   if (pending) return pending;
 
@@ -71,20 +72,41 @@ async function trackCampaignRecommendation(userId, input) {
     requestedModel: input.geminiModel ?? "auto",
     outcome: "failed",
   };
+  let reserved = false;
 
   try {
-    const result = await createCampaignRecommendation(userId, input, attempt);
+    let campaign;
+    if (input.requestId) {
+      const existingPlan = await AIRecommendation.findOne({ _id: input.requestId, userId });
+      if (existingPlan) {
+        if (String(existingPlan.campaignId) !== input.campaignId) throw ApiError.conflict('Generation request belongs to a different campaign.');
+        return serializeRecommendation(existingPlan);
+      }
+      campaign = await Campaign.findOne({ _id: input.campaignId, userId });
+      if (!campaign) throw ApiError.notFound('Campaign not found.');
+      attempt.campaignName = campaign.name;
+      try {
+        await AIRecommendationAttempt.create({ ...attempt, _id: input.requestId, outcome: 'running' });
+        reserved = true;
+      } catch (error) {
+        if (error.code === 11000) throw ApiError.conflict('This generation request has already been started. Check its status before retrying.');
+        throw error;
+      }
+    }
+    const result = await createCampaignRecommendation(userId, input, attempt, campaign);
     attempt.outcome = result.model?.provider || "failed";
     attempt.recommendationId = result.id;
     return result;
   } catch (error) {
     attempt.errorStatus = error.statusCode || 500;
+    attempt.errorMessage = error instanceof ApiError ? error.message : 'The recommendation could not be generated. Please try again.';
     throw error;
   } finally {
-    if (attempt.campaignName !== undefined) {
+    if (reserved || (!input.requestId && attempt.campaignName !== undefined)) {
       attempt.durationMs = Date.now() - startedAt;
       try {
-        await AIRecommendationAttempt.create(attempt);
+        if (reserved) await AIRecommendationAttempt.updateOne({ _id: input.requestId, userId }, { $set: attempt });
+        else await AIRecommendationAttempt.create(attempt);
       } catch (error) {
         console.warn("[Recommendations] Attempt log write failed", { code: error.code, name: error.name });
       }
@@ -92,14 +114,31 @@ async function trackCampaignRecommendation(userId, input) {
   }
 }
 
-async function createCampaignRecommendation(userId, input, attempt) {
-  const campaign = await Campaign.findOne({
+export async function getGenerationStatus(userId, id) {
+  const recommendation = await AIRecommendation.findOne({ _id: id, userId });
+  if (recommendation) return { state: 'complete', recommendation: serializeRecommendation(recommendation) };
+  const attempt = await AIRecommendationAttempt.findOne({ _id: id, userId });
+  if (!attempt) throw ApiError.notFound('Generation request not found.');
+  if (attempt.outcome === 'running' && pendingGenerations.has(requestKey(userId, id))) return { state: 'running' };
+  if (attempt.outcome === 'running') {
+    const message = 'Generation was interrupted by a server restart. Retry when ready.';
+    await AIRecommendationAttempt.updateOne({ _id: id, userId, outcome: 'running' }, { $set: { outcome: 'failed', errorMessage: message, errorStatus: 503, durationMs: Date.now() - attempt.createdAt.getTime() } });
+    return { state: 'failed', message };
+  }
+  return { state: 'failed', message: attempt.errorMessage || 'Generation could not be completed. Please retry.' };
+}
+
+async function createCampaignRecommendation(userId, input, attempt, ownedCampaign) {
+  const campaign = ownedCampaign || await Campaign.findOne({
     _id: input.campaignId,
     userId,
   });
 
   if (!campaign) throw ApiError.notFound("Campaign not found.");
   attempt.campaignName = campaign.name;
+  if (input.previousRecommendationId && !await AIRecommendation.exists({ _id: input.previousRecommendationId, userId, campaignId: campaign._id })) {
+    throw ApiError.notFound('Previous recommendation not found for this campaign.');
+  }
   assertCampaignReady(campaign);
 
   const modelConfig = RECOMMENDATION_MODELS[input.model];
@@ -126,17 +165,14 @@ async function createCampaignRecommendation(userId, input, attempt) {
   }
 
   const startedAt = Date.now();
-  const exampleFile = config.exampleFile;
-  const usesGemini = configuredModels.find(({ id }) => id === models[0])?.provider === "gemini";
-  if (usesGemini && (!exampleFile?.uri || !(exampleFile.expiresAt > new Date(startedAt + env.ai.requestTimeoutMs)))) {
-    throw new ApiError(503, "The Gemini campaign examples file is unavailable. Ask an administrator to run the examples refresh.");
-  }
+  const exampleFile = config.exampleFile?.uri && config.exampleFile?.mimeType &&
+    config.exampleFile.expiresAt > new Date(startedAt + env.ai.requestTimeoutMs + Math.max(env.ai.qwenTimeoutMs, 300000)) ? config.exampleFile : undefined;
   const promptContext = {
     campaignContext,
     adminInstructions: config.adminInstructions,
     recommendationStyle: input.recommendationStyle,
   };
-  const prompts = buildRecommendationPrompts({ ...promptContext, useExampleFile: usesGemini, sections: enabledSections });
+  const prompts = buildRecommendationPrompts({ ...promptContext, useExampleFile: Boolean(exampleFile), sections: enabledSections });
 
   let providerResult;
   try {
@@ -146,6 +182,7 @@ async function createCampaignRecommendation(userId, input, attempt) {
       if (!enabledSections.every(({ id }) => returnedSections.has(id))) {
         throw new ApiError(502, "The selected AI model omitted an enabled recommendation section.");
       }
+      assertRecommendationContent(parsed, enabledSections);
       const assessment = parsed.assessment;
       if (!["recommendation", "rationale", "validation"].every((field) =>
         typeof assessment?.[field] === "string" && assessment[field].trim()
@@ -159,10 +196,12 @@ async function createCampaignRecommendation(userId, input, attempt) {
     });
     attempt.providerStatus = 200;
     attempt.model = providerResult.providerModel;
-    attempt.totalTokens = providerResult.totalTokens;
+    const failedTokens = attempt.modelFailures?.reduce((sum, failure) => sum + (failure.totalTokens || 0), 0) || 0;
+    attempt.totalTokens = Number.isFinite(providerResult.totalTokens) || failedTokens ? (providerResult.totalTokens || 0) + failedTokens : undefined;
   } catch (error) {
     attempt.providerStatus = error.providerStatus;
-    attempt.totalTokens = error.totalTokens;
+    const failedTokens = attempt.modelFailures?.reduce((sum, failure) => sum + (failure.totalTokens || 0), 0) || 0;
+    attempt.totalTokens = failedTokens || error.totalTokens;
     attempt.model = error.providerModel ?? attempt.model;
     throw error;
   }
@@ -170,6 +209,7 @@ async function createCampaignRecommendation(userId, input, attempt) {
   const durationMs = Date.now() - startedAt;
 
   const recommendation = await AIRecommendation.create({
+    ...(input.requestId && { _id: input.requestId }),
     userId,
     campaignId: campaign._id,
     ...providerResult.parsed,
@@ -286,31 +326,27 @@ async function findOwnedRecommendation(userId, id) {
 }
 
 export async function saveRecommendationDraft(userId, id) {
-  const document = await findOwnedRecommendation(userId, id);
-  if (document.status === RECOMMENDATION_STATUS.APPROVED) {
-    throw ApiError.conflict("An approved recommendation cannot be changed back to draft.");
-  }
-  document.status = RECOMMENDATION_STATUS.DRAFT;
-  document.review = {
-    reviewedBy: null,
-    reviewedAt: null,
-    comment: "",
-  };
-  await document.save();
-  return serializeRecommendation(document);
+  return reviewRecommendation(userId, id, RECOMMENDATION_STATUS.DRAFT);
 }
 
 export async function approveUserRecommendation(userId, id, comment = "") {
-  const document = await findOwnedRecommendation(userId, id);
-  if (document.status === RECOMMENDATION_STATUS.REJECTED) {
-    throw ApiError.conflict("A rejected recommendation cannot be approved. Generate a new recommendation.");
-  }
-  await document.accept(userId, comment);
-  return serializeRecommendation(document);
+  return reviewRecommendation(userId, id, RECOMMENDATION_STATUS.APPROVED, comment);
 }
 
 export async function rejectUserRecommendation(userId, id, comment = "") {
-  const document = await findOwnedRecommendation(userId, id);
-  await document.reject(userId, comment);
-  return serializeRecommendation(document);
+  return reviewRecommendation(userId, id, RECOMMENDATION_STATUS.REJECTED, comment);
+}
+
+async function reviewRecommendation(userId, id, status, comment = '') {
+  const review = status === RECOMMENDATION_STATUS.DRAFT
+    ? { reviewedBy: null, reviewedAt: null, comment: '' }
+    : { reviewedBy: userId, reviewedAt: new Date(), comment };
+  const updated = await AIRecommendation.findOneAndUpdate({ _id: id, userId, hiddenFromHistoryAt: null,
+    status: { $in: [RECOMMENDATION_STATUS.PENDING, RECOMMENDATION_STATUS.DRAFT], $ne: status },
+  }, { $set: { status, review } }, { returnDocument: 'after', runValidators: true });
+  if (updated) return serializeRecommendation(updated);
+  const current = await findOwnedRecommendation(userId, id);
+  if (current.hiddenFromHistoryAt) throw ApiError.notFound('Saved recommendation not found.');
+  if (current.status === status) return serializeRecommendation(current);
+  throw ApiError.conflict('This recommendation has already been reviewed. Generate a new recommendation to change the decision.');
 }

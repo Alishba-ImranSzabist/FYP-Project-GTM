@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { request } from "../../AIRecommendations/Services/recommendationApi.service";
 import { ConfigPanel, FeedbackMessage } from "../components/ConfigControls";
 import Button from "../../../Shared_Components/Button";
+import useAuth from '../../Auth/Hooks/useAuth';
+import { adminAIConfigDraftService } from '../Services/adminAIConfigDraft.service';
 
 export default function ActiveModelSettings() {
+  const { user } = useAuth();
+  const draftKey = `${user?.id || user?._id}:model-order`;
   const [settings, setSettings] = useState(null);
   const [error, setError] = useState("");
   const [models, setModels] = useState([]);
@@ -16,15 +20,19 @@ export default function ActiveModelSettings() {
     request("/ai-recommendations/admin/model")
       .then((data) => {
         if (!active) return;
+        if (!Array.isArray(data?.models) || !Array.isArray(data?.catalog) || !Number.isSafeInteger(data.version)) throw new Error('Model settings response was incomplete. Please reload.');
+        const draft = adminAIConfigDraftService.read(draftKey, {});
         setSettings(data);
-        setModels(data.models);
+        setModels(Array.isArray(draft.models) && draft.version === data.version ? draft.models : data.models);
+        if (draft.models && draft.version !== data.version) setError('Model settings changed on the server. Reload settings before editing them again.');
       })
       .catch((err) => { if (active) setError(err.message); });
     return () => { active = false; };
-  }, [reload]);
+  }, [reload, draftKey]);
 
   function editModels(next) {
     setModels(next);
+    adminAIConfigDraftService.save(draftKey, { version: settings.version, models: next });
     setNotice("");
     setError("");
   }
@@ -54,8 +62,10 @@ export default function ActiveModelSettings() {
         method: "PUT",
         body: { models: next, expectedVersion: settings.version },
       });
+      if (!Array.isArray(data?.models) || !Number.isSafeInteger(data.version)) throw new Error('Model settings response was incomplete. Reload settings to confirm the saved configuration.');
       setSettings(data);
       setModels(data.models);
+      adminAIConfigDraftService.clear(draftKey);
       setNotice("AI model and fallback settings saved.");
     } catch (err) {
       setError(Object.values(err.fieldErrors ?? {})[0] || err.message);
@@ -104,6 +114,7 @@ export default function ActiveModelSettings() {
                   if (unused) editModels([...models, { id: unused.id, provider: unused.provider, enabled: true }]);
                 }}>Add model</Button>
               <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => {
+                adminAIConfigDraftService.clear(draftKey);
                 setError("");
                 setNotice("");
                 setSettings(null);

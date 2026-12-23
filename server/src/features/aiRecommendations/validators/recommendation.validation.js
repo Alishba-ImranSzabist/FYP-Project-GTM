@@ -6,8 +6,9 @@ const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid MongoDB id.");
 export const generateRecommendationSchema = z
   .object({
     campaignId: objectId,
+    requestId: objectId.optional(),
     previousRecommendationId: objectId.optional(),
-    model: z.enum(["fast", "detailed"]).default("fast"),
+    model: z.literal("fast").default("fast"),
     geminiModel: z.union([z.literal("auto"), aiModelId]).default("auto"),
     recommendationStyle: z
       .enum(["conservative", "balanced", "creative"])
@@ -24,7 +25,7 @@ export const recommendationListQuerySchema = z.object({
   purpose: z.enum(["collection", "history"]).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-}).refine(({ purpose, campaignId }) => purpose !== "collection" || Boolean(campaignId), {
+}).strict().refine(({ purpose, campaignId }) => purpose !== "collection" || Boolean(campaignId), {
   path: ["campaignId"],
   message: "Select a campaign to load collection recommendations.",
 });

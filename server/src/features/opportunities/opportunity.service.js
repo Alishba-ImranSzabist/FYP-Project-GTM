@@ -33,6 +33,10 @@ import {
 
 const activeStatuses = ["starting", "running"];
 const failureStatuses = new Set(["FAILED", "ABORTED", "TIMED-OUT"]);
+const activeActorStatuses = new Set(["READY", "RUNNING", "ABORTING", "TIMING-OUT", "starting"]);
+const terminalActorStatuses = new Set(["SUCCEEDED", ...failureStatuses]);
+const pollLockMs = 90_000;
+const unconfirmedStartWaitMs = () => (Math.max(60, env.apify.actorTimeoutSeconds) + 300) * 1000;
 const googleActorIds = () => [
   env.apify.opportunities.primaryActorId,
   ...env.apify.opportunities.fallbackActorIds,
@@ -55,12 +59,16 @@ export function opportunitySourceProgress(scan) {
     const sourceName = sourceNames[source];
     const found = scan.results.filter((result) => (result.source ?? "Google Search") === sourceName).length;
     let status = "not-included";
-    if (sourceRun?.status === "queued") status = "queued";
+    if (sourceRun?.status === "cancelled") status = "cancelled";
+    else if (sourceRun?.status === 'failed') status = 'failed';
+    else if (sourceRun?.status === 'starting') status = 'queued';
+    else if (sourceRun?.status === "queued") status = "queued";
     else if (sourceRun?.status === "completed") status = "completed";
     else if (latest?.status === "SUCCEEDED") status = "completed";
     else if (latest && activeRun.actorRunId === latest.runId && activeRun.status === "running") {
       status = ["READY", "starting"].includes(activeRun.actorStatus) ? "queued" : "running";
-    } else if (latest) status = "failed";
+    } else if (scan.status === "cancelled" && !sourceRun && (latest || planned.length)) status = "cancelled";
+    else if (latest) status = "failed";
     else if (planned.length) status = ["completed", "failed"].includes(scan.status) ? "skipped" : "queued";
     const noMatchMessage = status === "completed" && found === 0
       ? sourceRun?.stats?.raw > 0
@@ -72,7 +80,7 @@ export function opportunitySourceProgress(scan) {
       found,
       actorId: latest?.actorId,
       fallback: Boolean(latest && planned.length && latest.actorId !== planned[0].actorId),
-      message: sourceRun?.status === "queued" ? "Waiting for Apify capacity." :
+      message: sourceRun?.status === 'starting' ? sourceRun.errorMessage || 'Waiting for Apify to confirm the start.' : sourceRun?.status === "queued" ? "Waiting for Apify capacity." :
         [latest?.error, latest?.runId === activeRun.actorRunId && activeRun.pollFailures
           ? "Waiting to retry the Apify status check." : noMatchMessage].filter(Boolean).join(" "),
     };
@@ -81,6 +89,7 @@ export function opportunitySourceProgress(scan) {
 
 function publicResult(result) {
   const output = result.toObject ? result.toObject() : { ...result };
+  delete output.contactLockUntil;
   if (output.contact?.fullEnrichRequests) {
     delete output.contact.fullEnrichRequests;
   }
@@ -102,7 +111,9 @@ const asRun = (scan) => ({
   id: String(scan._id),
   serviceId: String(scan.serviceId),
   service: scan.service,
+  maxRecords: scan.maxRecords,
   status: scan.status,
+  cancelling: Boolean(scan.cancellingAt && activeStatuses.includes(scan.status)),
   actorId: scan.actorId,
   actorStatus: scan.actorStatus,
   actorSource: scan.sourceRuns?.find((run) => run.actorRunId === scan.actorRunId)?.source ?? scraperSource(scan.scraperPlan?.[scan.actorIndex]),
@@ -121,7 +132,7 @@ export async function restoreKnownOpportunityContacts(scan, results) {
     _id: { $ne: scan._id },
     userId: scan.userId,
     serviceId: scan.serviceId,
-    status: "completed",
+    status: { $in: ["completed", "cancelled"] },
     "results.id": { $in: [...byId.keys()] },
   }).select("results").sort({ createdAt: -1 }).lean().cursor();
   for await (const previous of history) {
@@ -227,7 +238,10 @@ export async function startOpportunityScan(userId, serviceId, maxRecords = 50) {
     .sort((a, b) => sourceOrder.indexOf(a.source) - sourceOrder.indexOf(b.source) || a.preferences.order - b.preferences.order)
     .map(({ actorId, source, preferences }) => ({ actorId, source, maxRecords: Math.min(maxRecords, preferences.maxRecords) }));
   if (!scraperPlan.length) throw new ApiError(400, "Enable at least one Apify scraper before starting a scan.");
+  const sources = [...new Set(scraperPlan.map(scraperSource))];
+  if (maxRecords < sources.length) throw ApiError.badRequest('Allow at least one record per enabled discovery source.');
   let scan;
+  const pollLockUntil = new Date(Date.now() + pollLockMs);
   try {
     scan = await OpportunityScan.create({
       userId,
@@ -236,8 +250,13 @@ export async function startOpportunityScan(userId, serviceId, maxRecords = 50) {
       queries,
       maxRecords,
       scraperPlan,
+      sourceRuns: sources.map((source, index) => ({
+        source, status: 'starting', stats: {}, actorAttempts: [],
+        sourceLimit: Math.floor(maxRecords / sources.length) + Number(index < maxRecords % sources.length),
+      })),
       status: "starting",
       actorStatus: "starting",
+      pollLockUntil,
     });
   } catch (error) {
     if (error?.code === 11000) {
@@ -247,22 +266,22 @@ export async function startOpportunityScan(userId, serviceId, maxRecords = 50) {
   }
 
   try {
-    const sources = [...new Set(scraperPlan.map(scraperSource))];
-    scan.sourceRuns = sources.map((source, index) => ({
-      source, status: "starting", stats: {}, actorAttempts: [],
-      sourceLimit: Math.max(1, Math.floor(maxRecords / sources.length) + Number(index < maxRecords % sources.length)),
-    }));
     await updateParallelSources(scan, (run) => launchNextActor(run, 0));
     if (scan.status === "failed") throw new ApiError(502, scan.errorMessage);
     await scan.save();
-    return asRun(scan);
   } catch (error) {
-    scan.status = "failed";
-    scan.actorStatus = "FAILED";
-    scan.errorMessage = error.message || "Could not start the opportunity scan.";
-    await scan.save();
+    // If persistence failed after a paid start, keep the durable start claim for recovery.
+    if (scan.status === 'failed') {
+      scan.actorStatus = 'FAILED';
+      scan.errorMessage = error.message || 'Could not start the opportunity scan.';
+      await scan.save();
+    }
     throw error;
+  } finally {
+    await OpportunityScan.updateOne({ _id: scan._id, userId, pollLockUntil }, { $set: { pollLockUntil: null } });
   }
+  const current = await OpportunityScan.findOne({ _id: scan._id, userId });
+  return current?.cancellingAt ? withLatestStatus(userId, current) : asRun(current ?? scan);
 }
 
 export async function getOpportunityConfig(userId) {
@@ -306,7 +325,7 @@ export async function saveOpportunityScraperSettings(userId, actors) {
 
 const scanPlan = (scan) => scan.scraperPlan || googleActorIds().map((actorId) => ({ actorId }));
 
-async function updateParallelSources(scan, update) {
+async function updateParallelSources(scan, update, { cancelling = false } = {}) {
   const updated = await Promise.all(scan.sourceRuns.map(async (state) => {
     const { source } = state;
     const run = {
@@ -323,12 +342,22 @@ async function updateParallelSources(scan, update) {
       scraperPlan: scan.scraperPlan.filter((actor) => scraperSource(actor) === source),
       results: scan.results.filter((result) => (result.source ?? "Google Search") === sourceNames[source]),
     };
-    if (run.status === "queued" && run.retryAt <= Date.now()) {
+    // Persist each actor's start claim and acknowledgement while other sources launch.
+    // A restart must never start the same unknown paid Actor run a second time.
+    run.persistStart = async () => {
+      const { _id, userId, serviceId, service, queries, scraperPlan, results, persistStart, ...sourceState } = run;
+      const saved = await OpportunityScan.updateOne({ _id, userId, pollLockUntil: scan.pollLockUntil },
+        { $set: { 'sourceRuns.$[source]': sourceState } }, { arrayFilters: [{ 'source.source': source }] });
+      if (saved.matchedCount === 0) throw new Error('The opportunity scan lock changed before its actor state could be saved.');
+    };
+    if (cancelling) {
+      await update(run);
+    } else if (run.status === "queued" && run.retryAt <= Date.now()) {
       await launchNextActor(run, run.retryFrom);
     } else if (run.status === "starting" || run.status === "running") {
       await update(run);
     }
-    const { _id, userId, serviceId, service, queries, scraperPlan, results, ...nextState } = run;
+    const { _id, userId, serviceId, service, queries, scraperPlan, results, persistStart, ...nextState } = run;
     return { state: nextState, results };
   }));
   scan.sourceRuns = updated.map(({ state }) => state);
@@ -338,23 +367,37 @@ async function updateParallelSources(scan, update) {
     scan.stats[field] = scan.sourceRuns.reduce((total, { stats }) => total + (stats[field] ?? 0), 0);
   }
   const active = scan.sourceRuns.find(({ status }) => status === "running") ??
-    scan.sourceRuns.find(({ status }) => status === "queued");
+    scan.sourceRuns.find(({ status }) => status === "queued" || status === 'starting');
   const failed = scan.sourceRuns.filter(({ status }) => status === "failed");
   scan.status = active ? "running" : failed.length === scan.sourceRuns.length ? "failed" : "completed";
   scan.actorId = active?.actorId ?? "";
   scan.actorRunId = active?.actorRunId ?? "";
   scan.actorStatus = active?.actorStatus ?? (active ? "READY" : scan.status === "failed" ? "FAILED" : "SUCCEEDED");
-  scan.errorMessage = failed.length ? `${failed.map(({ source }) => sourceNames[source]).join(", ")} could not complete.` : "";
+  scan.errorMessage = scan.sourceRuns.find(run => run.status === 'starting' && run.errorMessage)?.errorMessage ||
+    (failed.length ? `${failed.map(({ source }) => sourceNames[source]).join(", ")} could not complete.` : "");
 }
 
 async function launchNextActor(scan, from) {
   const plan = scanPlan(scan);
   let index = from;
   while (index < plan.length) {
+    // The cancellation request can arrive while a poll is fetching a dataset.
+    if (await OpportunityScan.exists({ _id: scan._id, userId: scan.userId, cancellingAt: { $ne: null } })) {
+      scan.status = "running";
+      scan.actorRunId = "";
+      return;
+    }
     const source = scraperSource(plan[index]);
     let end = index + 1;
     while (end < plan.length && scraperSource(plan[end]) === source) end += 1;
     try {
+      if (scan.persistStart) {
+        scan.status = 'starting';
+        scan.actorRunId = '';
+        scan.startUnconfirmedAt = Date.now();
+        scan.startFrom = index;
+        await scan.persistStart();
+      }
       const launched = await launchActor(plan.slice(index, end), scan);
       scan.actorId = launched.actorId;
       scan.actorIndex = index + launched.actorIndex;
@@ -367,9 +410,20 @@ async function launchNextActor(scan, from) {
       scan.retryFrom = undefined;
       scan.status = "running";
       scan.actorAttempts.push({ actorId: launched.actorId, runId: launched.run.id, status: scan.actorStatus });
+      delete scan.startUnconfirmedAt;
+      delete scan.startFrom;
+      if (scan.persistStart) await scan.persistStart();
       return;
     } catch (error) {
+      if (!error.statusCode) throw error;
       const message = error.message?.slice(0, 500) || "Could not start this Apify source.";
+      if (scan.persistStart && /start was not confirmed|did not confirm the start/i.test(message)) {
+        scan.errorMessage = 'Apify did not confirm the start. Waiting before another search can be started.';
+        await scan.persistStart();
+        return;
+      }
+      delete scan.startUnconfirmedAt;
+      delete scan.startFrom;
       const atCapacity = ["concurrent-runs-limit-exceeded", "actor-memory-limit-exceeded"].includes(error.providerErrorType);
       const retryAt = scan.source && atCapacity && capacityRetryAt(scan.startRetries);
       if (retryAt) {
@@ -395,21 +449,24 @@ async function launchNextActor(scan, from) {
   scan.errorMessage = failedSources.size ? `${[...failedSources].join(" and ")} could not complete.` : "";
 }
 
-async function syncActorRun(scan) {
-  const response = await apify(`actor-runs/${encodeURIComponent(scan.actorRunId)}`);
-  const actorRun = response?.data;
+async function syncActorRun(scan, { actorRun: knownRun, cancelling = false } = {}) {
+  const actorRun = knownRun ?? (await apify(`actor-runs/${encodeURIComponent(scan.actorRunId)}`))?.data;
   if (!actorRun?.status) throw new ApiError(502, "Apify returned an invalid actor-run status.");
   scan.actorStatus = actorRun.status;
 
   if (actorRun.status === "SUCCEEDED") {
     if (!actorRun.defaultDatasetId) {
+      if (cancelling) throw new ApiError(502, "The completed Apify run did not include a dataset.");
       return failActorRun(scan, "The completed Apify run did not include a dataset.");
     }
     const datasetResponse = await apify(
       `datasets/${encodeURIComponent(actorRun.defaultDatasetId)}/items?clean=true&limit=1000`,
     );
     const rows = Array.isArray(datasetResponse) ? datasetResponse : datasetResponse?.data;
-    if (!Array.isArray(rows)) return failActorRun(scan, "Apify returned an invalid results dataset.");
+    if (!Array.isArray(rows)) {
+      if (cancelling) throw new ApiError(502, "Apify returned an invalid results dataset.");
+      return failActorRun(scan, "Apify returned an invalid results dataset.");
+    }
 
     const plan = scanPlan(scan);
     const source = scraperSource(plan[scan.actorIndex]);
@@ -439,6 +496,10 @@ async function syncActorRun(scan) {
     }
     const attempt = scan.actorAttempts.at(-1);
     if (attempt) attempt.status = "SUCCEEDED";
+    if (cancelling) {
+      scan.status = "completed";
+      return;
+    }
     let next = scan.actorIndex + 1;
     if (normalized.results.length) {
       while (next < plan.length && scraperSource(plan[next]) === source) next += 1;
@@ -473,26 +534,101 @@ async function failActorRun(scan, message) {
   await launchNextActor(scan, scan.actorIndex + 1);
 }
 
+async function stopApifyActor(runId) {
+  const path = `actor-runs/${encodeURIComponent(runId)}`;
+  const { data: run } = await apify(path);
+  if (!run?.status) throw new ApiError(502, "Apify returned no run status.");
+  if (!["READY", "RUNNING"].includes(run.status)) return run;
+  try {
+    const { data: stopped } = await apify(`${path}/abort`, {});
+    return stopped;
+  } catch (error) {
+    const { data: latest } = await apify(path);
+    if (terminalActorStatuses.has(latest?.status)) return latest;
+    throw error;
+  }
+}
+
+async function refreshCancellation(scan) {
+  const runIds = new Set();
+  for (const run of scan.sourceRuns?.length ? scan.sourceRuns : [scan]) {
+    if (activeStatuses.includes(run.status) && run.actorRunId) runIds.add(run.actorRunId);
+    for (const attempt of run.actorAttempts ?? []) {
+      if (attempt.runId && (activeActorStatuses.has(attempt.status) || attempt.error === "Could not read the Apify run status.")) {
+        runIds.add(attempt.runId);
+      }
+    }
+  }
+  const ids = [...runIds];
+  const outcomes = await Promise.allSettled(ids.map(stopApifyActor));
+  const denied = outcomes.some(({ status, reason }) => status === "rejected" && [401, 403].includes(reason?.providerStatus));
+  if (outcomes.some(({ status, value }) => status === "rejected" || !terminalActorStatuses.has(value?.status))) {
+    scan.errorMessage = denied
+      ? "Apify denied cancellation. Ask an administrator to check the token's Actor run permissions."
+      : "Waiting for Apify to confirm cancellation. The system will check again.";
+    return;
+  }
+  const uncertain = scan.sourceRuns?.some(run => run.startUnconfirmedAt && Date.now() - run.startUnconfirmedAt < unconfirmedStartWaitMs()) ||
+    (!scan.sourceRuns?.length && scan.status === 'starting' && !scan.actorRunId && Date.now() - new Date(scan.createdAt).getTime() < unconfirmedStartWaitMs());
+  if (uncertain) {
+    scan.errorMessage = 'Waiting for the unconfirmed Apify start to expire. Check the Apify Console if needed.';
+    return;
+  }
+
+  const stoppedRuns = new Map(ids.map((id, index) => [id, outcomes[index].value]));
+  const unavailableDatasets = [];
+  async function finishSource(run) {
+    const needsStopping = [...activeStatuses, "queued"].includes(run.status);
+    const actorRun = stoppedRuns.get(run.actorRunId);
+    if (needsStopping && actorRun?.status === "SUCCEEDED") {
+      try {
+        await syncActorRun(run, { actorRun, cancelling: true });
+      } catch {
+        unavailableDatasets.push(sourceNames[run.source ?? scraperSource(run.scraperPlan?.[run.actorIndex])]);
+      }
+    }
+    if ([...activeStatuses, "queued"].includes(run.status)) {
+      run.status = "cancelled";
+      run.actorStatus = actorRun?.status || "ABORTED";
+      run.actorRunId = "";
+    }
+    for (const attempt of run.actorAttempts ?? []) {
+      const stopped = stoppedRuns.get(attempt.runId);
+      if (stopped) attempt.status = stopped.status;
+    }
+  }
+  if (scan.sourceRuns?.length) await updateParallelSources(scan, finishSource, { cancelling: true });
+  else await finishSource(scan);
+  scan.status = "cancelled";
+  scan.actorStatus = "ABORTED";
+  scan.actorRunId = "";
+  scan.cancellingAt = null;
+  scan.errorMessage = unavailableDatasets.length
+    ? `Scan cancelled. Could not retrieve completed results from ${unavailableDatasets.join(", ")}. Previously collected results are available.`
+    : "";
+}
+
 async function syncWithPollLock(userId, scan) {
   const now = new Date();
   const locked = await OpportunityScan.findOneAndUpdate(
     {
       _id: scan._id,
       userId,
-      status: "running",
+      status: { $in: activeStatuses },
       $or: [
         { pollLockUntil: null },
         { pollLockUntil: { $exists: false } },
         { pollLockUntil: { $lt: now } },
       ],
     },
-    { $set: { pollLockUntil: new Date(now.getTime() + 90_000) } },
+    { $set: { pollLockUntil: new Date(now.getTime() + pollLockMs) } },
     { new: true },
   );
   if (!locked) return OpportunityScan.findOne({ _id: scan._id, userId });
 
   try {
-    if (locked.sourceRuns?.length) await updateParallelSources(locked, syncSourceWithRetry);
+    if (locked.cancellingAt) await refreshCancellation(locked);
+    else if (locked.sourceRuns?.length) await updateParallelSources(locked, syncSourceWithRetry);
     else await syncSourceWithRetry(locked);
     await locked.save();
   } finally {
@@ -501,10 +637,25 @@ async function syncWithPollLock(userId, scan) {
       { $set: { pollLockUntil: null } },
     );
   }
-  return OpportunityScan.findOne({ _id: scan._id, userId });
+  const current = await OpportunityScan.findOne({ _id: scan._id, userId });
+  // A cancel request waiting for this poll's lock can proceed immediately now.
+  if (!locked.cancellingAt && current?.cancellingAt && activeStatuses.includes(current.status)) {
+    return syncWithPollLock(userId, current);
+  }
+  return current;
 }
 
 async function syncSourceWithRetry(locked) {
+    if (locked.status === 'starting' && !locked.actorRunId) {
+      if (locked.startUnconfirmedAt && Date.now() - locked.startUnconfirmedAt < unconfirmedStartWaitMs()) return;
+      if (locked.startUnconfirmedAt || !locked.persistStart) {
+        locked.status = 'failed';
+        locked.actorStatus = 'FAILED';
+        locked.errorMessage = 'Apify start was not confirmed. Check the Apify Console before retrying.';
+        return;
+      }
+      return launchNextActor(locked, locked.startFrom ?? 0);
+    }
     try {
       await syncActorRun(locked);
       locked.pollFailures = 0;
@@ -534,7 +685,8 @@ async function syncSourceWithRetry(locked) {
 
 async function withLatestStatus(userId, scan) {
   if (!scan) return null;
-  const current = scan.status === "running" ? await syncWithPollLock(userId, scan) : scan;
+  const current = activeStatuses.includes(scan.status)
+    ? await syncWithPollLock(userId, scan) : scan;
   return current ? asRun(current) : null;
 }
 
@@ -542,6 +694,16 @@ export async function getOpportunityScan(userId, runId) {
   const scan = await OpportunityScan.findOne({ _id: runId, userId });
   if (!scan) throw ApiError.notFound("Opportunity scan not found.");
   return withLatestStatus(userId, scan);
+}
+
+export async function cancelOpportunityScan(userId, runId) {
+  const scan = await OpportunityScan.findOne({ _id: runId, userId });
+  if (!scan) throw ApiError.notFound("Opportunity scan not found.");
+  if (activeStatuses.includes(scan.status) && !scan.cancellingAt) {
+    await OpportunityScan.updateOne({ _id: runId, userId, status: { $in: activeStatuses }, cancellingAt: null },
+      { $set: { cancellingAt: new Date() } });
+  }
+  return getOpportunityScan(userId, runId);
 }
 
 export async function getLatestOpportunityScan(userId, serviceId) {
@@ -584,19 +746,18 @@ export async function removeSavedOpportunityRun(userId, runId) {
 }
 
 export async function setOpportunitySaved(userId, runId, resultId, saved) {
-  const scan = await OpportunityScan.findOne({ _id: runId, userId });
+  const scan = await OpportunityScan.findOneAndUpdate({ _id: runId, userId, status: { $in: ['completed', 'cancelled'] }, 'results.id': resultId },
+    { $set: { 'results.$[result].saved': saved } }, { arrayFilters: [{ 'result.id': resultId }], returnDocument: 'after' });
   if (!scan) throw ApiError.notFound("Opportunity scan not found.");
   const result = scan.results.find((item) => item.id === resultId);
   if (!result) throw ApiError.notFound("Opportunity result not found.");
-  result.saved = saved;
-  await scan.save();
   return { run: asRun(scan), result };
 }
 
 export async function saveSelectedOpportunities(userId, runId, resultIds) {
   const ids = [...new Set(resultIds)];
   const scan = await OpportunityScan.findOneAndUpdate(
-    { _id: runId, userId, status: "completed", "results.id": { $all: ids } },
+    { _id: runId, userId, status: { $in: ["completed", "cancelled"] }, "results.id": { $all: ids } },
     { $set: { "results.$[result].saved": true } },
     { arrayFilters: [{ "result.id": { $in: ids } }], returnDocument: "after" },
   );
@@ -764,10 +925,23 @@ export function missingOpportunityApolloFields(contact, { role, email, phone }) 
 }
 
 export async function findOpportunityContact(userId, runId, resultId, identity) {
-  const scan = await OpportunityScan.findOne({ _id: runId, userId });
-  if (!scan) throw ApiError.notFound("Opportunity scan not found.");
-  const result = scan.results.find((item) => item.id === resultId);
-  if (!result) throw ApiError.notFound("Opportunity result not found.");
+  const until = new Date(Date.now() + 5 * 60_000);
+  const scan = await OpportunityScan.findOneAndUpdate({ _id: runId, userId, status: { $in: ['completed', 'cancelled'] },
+    results: { $elemMatch: { id: resultId, $or: [{ contactLockUntil: null }, { contactLockUntil: { $lt: new Date() } }] } },
+  }, { $set: { 'results.$.contactLockUntil': until } }, { returnDocument: 'after' });
+  if (!scan) {
+    if (!await OpportunityScan.exists({ _id: runId, userId, 'results.id': resultId })) throw ApiError.notFound('Opportunity result not found.');
+    throw ApiError.conflict('Wait for discovery to finish or for the current contact lookup to complete.');
+  }
+  try {
+    return await lookupOpportunityContact(scan, scan.results.find(item => item.id === resultId), identity);
+  } finally {
+    await OpportunityScan.updateOne({ _id: runId, userId }, { $unset: { 'results.$[result].contactLockUntil': '' } },
+      { arrayFilters: [{ 'result.id': resultId, 'result.contactLockUntil': until }] });
+  }
+}
+
+async function lookupOpportunityContact(scan, result, identity) {
 
   let { mode = "email" } = identity || {};
   let apolloOptions = identity?.apolloOptions ?? defaultOpportunityApolloOptions;
@@ -912,6 +1086,7 @@ export async function findOpportunityContact(userId, runId, resultId, identity) 
       } else {
         delete result.contact.message;
       }
+      if (!apolloContact?.errorCode) delete result.contact.errorCode;
     }
 
     result.contact.apolloLookup = { status: result.contact.status === "unavailable" ? "failed" : "completed" };
@@ -1078,6 +1253,10 @@ async function lookupFullEnrichField(scan, result, source, website, field) {
   }
 
   let enrichmentId = pendingRequests[field];
+  if (enrichmentId === 'starting') {
+    contact[lookupKey] = { source: 'FullEnrich', status: 'unavailable', message: 'The previous start was not confirmed. Check FullEnrich usage before requesting another lookup.' };
+    return;
+  }
   const person = enrichmentId ? null : fullEnrichPerson(contact, source, result, website);
   if (!enrichmentId && !person) {
     contact[lookupKey] = {
@@ -1090,6 +1269,10 @@ async function lookupFullEnrichField(scan, result, source, website, field) {
 
   try {
     if (!enrichmentId) {
+      contact.fullEnrichRequests = { ...pendingRequests, [field]: 'starting' };
+      contact[lookupKey] = { source: 'FullEnrich', status: 'pending', message: 'Starting FullEnrich lookup…' };
+      result.markModified('contact');
+      await scan.save();
       enrichmentId = await startFullEnrich(person, field);
       contact.fullEnrichRequests = { ...pendingRequests, [field]: enrichmentId };
       contact[lookupKey] = { source: "FullEnrich", status: "pending" };
@@ -1147,7 +1330,13 @@ async function lookupFullEnrichField(scan, result, source, website, field) {
     if (record?.profile?.full_name && !contact.name) contact.name = record.profile.full_name;
     if (contact.email || contact.mobile || contact.phone) contact.status = "partial";
   } catch (error) {
-    const retry = contact.fullEnrichRequests?.[field] && [429, 502, 503].includes(error.statusCode);
+    if (contact.fullEnrichRequests?.[field] === 'starting' && error.statusCode === 502) {
+      contact[lookupKey] = { source: 'FullEnrich', status: 'unavailable', message: 'The start was not confirmed. Check FullEnrich usage before retrying.' };
+      result.markModified('contact');
+      await scan.save();
+      return;
+    }
+    const retry = contact.fullEnrichRequests?.[field] && contact.fullEnrichRequests[field] !== 'starting' && [429, 502, 503].includes(error.statusCode);
     if (!retry && contact.fullEnrichRequests) delete contact.fullEnrichRequests[field];
     contact[lookupKey] = {
       source: "FullEnrich",

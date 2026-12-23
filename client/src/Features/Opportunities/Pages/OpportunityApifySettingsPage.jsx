@@ -7,6 +7,7 @@ import PanelShell from "../../Panel/components/PanelShell";
 import { PANEL_CONFIG } from "../../Panel/panelConfig";
 import { ROUTES, USER_ROLES } from "../../../constants/routes";
 import { opportunitiesService } from "../Services/opportunities.service";
+import useScraperSettingsDraft from "../../DataEnrichment/Hooks/useScraperSettingsDraft";
 import "../../DataEnrichment/dataEnrichment.css";
 
 export default function OpportunityApifySettingsPage() {
@@ -14,7 +15,7 @@ export default function OpportunityApifySettingsPage() {
   const navigate = useNavigate();
   const config = PANEL_CONFIG[USER_ROLES.serviceProvider];
   const [sources, setSources] = useState(null);
-  const [settings, setSettings] = useState({});
+  const { settings, setSettings, loadSettings, markSaved } = useScraperSettingsDraft(`gtm:service-scrapers:${user?.id || user?._id}`);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -25,7 +26,7 @@ export default function OpportunityApifySettingsPage() {
       .then(({ actors }) => {
         if (!active) return;
         setSources(actors);
-        setSettings(Object.fromEntries(actors.map(({ actorId, preferences }) => [actorId, preferences])));
+        loadSettings(Object.fromEntries(actors.map(({ actorId, preferences }) => [actorId, preferences])));
       })
       .catch((failure) => { if (active) setError(failure.message || "Could not load scraper settings."); });
     return () => { active = false; };
@@ -43,6 +44,7 @@ export default function OpportunityApifySettingsPage() {
     setSaved(false);
     try {
       await opportunitiesService.saveSettings(settings);
+      markSaved(settings);
       setSaved(true);
     } catch (failure) {
       setError(failure.message);
@@ -62,7 +64,7 @@ export default function OpportunityApifySettingsPage() {
         <button
           type="button"
           className="de-btn de-btn--text de-back-to-data"
-          onClick={() => navigate(ROUTES.opportunities)}
+          onClick={() => navigate(`${ROUTES.opportunities}?stage=setup`)}
         >
           <ArrowLeft size={16}/> Back to Opportunity Discovery
         </button>

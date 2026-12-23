@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from 'react-router-dom';
 import { ArrowRight, Bookmark, Trash2 } from "lucide-react";
 import Button from "../../../Shared_Components/Button";
 import useConfirmation from "../../../Shared_Components/useConfirmation";
@@ -6,9 +7,11 @@ import FormAlert from "../../Auth/components/FormAlert";
 import { campaignService } from "../../Campaigns/Services/campaign.service";
 import { recommendationApiService } from "../Services/recommendationApi.service.js";
 
-export default function RecommendationHistory({ onOpen }) {
+export default function RecommendationHistory({ onOpen, onRemoved, busy = false }) {
   const { confirm, confirmation } = useConfirmation();
-  const [page, setPage] = useState(1);
+  const [params, setParams] = useSearchParams();
+  const requestedPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const [history, setHistory] = useState(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -18,7 +21,10 @@ export default function RecommendationHistory({ onOpen }) {
   useEffect(() => {
     let active = true;
     recommendationApiService.history(page)
-      .then((data) => { if (active) setHistory(data); })
+      .then((data) => {
+        if (!Array.isArray(data?.recommendations) || !Number.isSafeInteger(data.pages)) throw new Error('Saved history response was incomplete. Please retry.');
+        if (active) setHistory(data);
+      })
       .catch((failure) => { if (active) setError(failure.message); });
     return () => { active = false; };
   }, [page, retry]);
@@ -43,7 +49,11 @@ export default function RecommendationHistory({ onOpen }) {
     setHistory(null);
     setError("");
     if (nextPage === page) setRetry((value) => value + 1);
-    else setPage(nextPage);
+    else {
+      const next = new URLSearchParams(params);
+      if (nextPage === 1) next.delete('page'); else next.set('page', String(nextPage));
+      setParams(next);
+    }
   }
 
   async function remove(item) {
@@ -52,6 +62,7 @@ export default function RecommendationHistory({ onOpen }) {
     setError("");
     try {
       await recommendationApiService.removeFromHistory(item.id);
+      onRemoved?.(item.id);
       load(history.recommendations.length === 1 && page > 1 ? page - 1 : page);
     } catch (failure) {
       setError(failure.message);
@@ -82,12 +93,12 @@ export default function RecommendationHistory({ onOpen }) {
               <time dateTime={item.generatedAt}>{new Date(item.generatedAt).toLocaleString()}</time>
             </p>
           </div>
-          <Button variant="outline" size="sm" icon={ArrowRight} disabled={Boolean(opening || removing)} onClick={() => {
+          <Button variant="outline" size="sm" icon={ArrowRight} disabled={Boolean(busy || opening || removing)} onClick={() => {
             setError("");
             setOpening(item);
           }}>{opening?.id === item.id ? "Opening…" : "View recommendation"}</Button>
           <Button variant="outline" size="sm" icon={Trash2} className="air-history__delete"
-            disabled={Boolean(opening || removing)} loading={removing === item.id}
+            disabled={Boolean(busy || opening || removing)} loading={removing === item.id}
             aria-label={`Delete saved recommendation for ${item.campaignName}`}
             onClick={() => confirm({
               title: 'Remove saved recommendation?',

@@ -1,2 +1,2 @@
-import PromoWorkspace from '../components/PromoWorkspace';
-export default function BusinessPromotionalContentPage() { return <PromoWorkspace role="business"/>; }
+import BusinessPromoWorkspace from '../components/BusinessPromoWorkspace';
+export default function BusinessPromotionalContentPage() { return <BusinessPromoWorkspace/>; }

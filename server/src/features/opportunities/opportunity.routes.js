@@ -7,6 +7,7 @@ import {
   createScanSchema,
   contactLookupSchema,
   latestRunQuerySchema,
+  historyQuerySchema,
   resultParamsSchema,
   runParamsSchema,
   saveResultSchema,
@@ -22,10 +23,11 @@ router.get("/config", controller.config);
 router.put("/config", validate(scraperSettingsSchema), controller.saveConfig);
 router.post("/runs", validate(createScanSchema), controller.start);
 router.get("/runs/latest", validate(latestRunQuerySchema, "query"), controller.latest);
-router.get("/saved", controller.savedHistory);
+router.get("/saved", validate(historyQuerySchema, 'query'), controller.savedHistory);
 router.get("/saved/:runId", validate(runParamsSchema, "params"), controller.savedRun);
 router.delete("/saved/:runId", validate(runParamsSchema, "params"), controller.removeSavedRun);
 router.get("/runs/:runId", validate(runParamsSchema, "params"), controller.get);
+router.post("/runs/:runId/cancel", validate(runParamsSchema, "params"), controller.cancel);
 router.patch(
   "/runs/:runId/results",
   validate(runParamsSchema, "params"),
