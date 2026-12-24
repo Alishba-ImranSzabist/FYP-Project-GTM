@@ -60,7 +60,8 @@ const realFetch = globalThis.fetch;
 const runs = new Map();
 const providerCalls = { apifyStarts: 0, apollo: 0, apolloMatches: 0, fullEnrichStarts: 0, fullEnrichPolls: 0 };
 let phase = '';
-const socialCheck = process.argv.includes('--social-check');
+const serviceInstagramCheck = process.argv.includes('--service-instagram-check');
+const socialCheck = process.argv.includes('--social-check') || serviceInstagramCheck;
 const startedPhases = new Map();
 
 try {
@@ -68,7 +69,7 @@ try {
   const { generateToken, AUTH_COOKIE } = await import('../../utils/generateToken.js');
   const { ServiceListing } = await import('../serviceListings/serviceListing.model.js');
   env.apify.token = token;
-  env.apify.actorTimeoutSeconds = 180;
+  env.apify.actorTimeoutSeconds = serviceInstagramCheck ? 90 : 180;
   process.env.APOLLO_API_KEY = credentials.APOLLO_API_KEY?.trim() || '';
   process.env.FULLENRICH_API_KEY = credentials.FULLENRICH_API_KEY?.trim() || '';
   env.contactEnrichment.fullEnrichApiKey = process.env.FULLENRICH_API_KEY;
@@ -139,8 +140,10 @@ try {
   }
 
   if (socialCheck) {
-    const socialListing = await ServiceListing.create({ userId: service._id, name: 'Laundry for hotel', status: 'active', category: 'other', customCategory: 'Laundry', keywords: ['hotel'], locations: ['Lahore'] });
-    for (const source of ['linkedin', 'instagram']) {
+    const target = serviceInstagramCheck ? 'Nishat Hotel' : 'hotel';
+    const socialListing = await ServiceListing.create({ userId: service._id, name: `Laundry for ${target}`, status: 'active', category: 'other', customCategory: 'Laundry', keywords: [target], locations: ['Lahore'] });
+    for (const source of serviceInstagramCheck ? ['instagram'] : ['linkedin', 'instagram']) {
+      if (!serviceInstagramCheck) {
       phase = `business-${source}`;
       try {
         const { job } = await call(business, 'data-enrichment/runs', 'POST', { campaignId: String(campaign._id), audienceDescription: 'Hotel managers in Lahore', sources: [source], keywords: ['hotel'], location: 'Lahore', maxRecords: 1 }, 202);
@@ -155,6 +158,7 @@ try {
         }
         if (result.job.status !== 'completed') process.exitCode = 1;
       } catch (error) { console.log('LIVE_SOCIAL_ERROR', phase, error.message); process.exitCode = 1; }
+      }
 
       phase = `service-${source}`;
       try {
@@ -162,7 +166,8 @@ try {
         await call(service, 'opportunities/config', 'PUT', Object.fromEntries(config.actors.map(actor => [actor.actorId, { ...actor.preferences, enabled: actor.source === source, maxRecords: 1 }])));
         const { run } = await call(service, 'opportunities/runs', 'POST', { serviceId: String(socialListing._id), maxRecords: 1 }, 201);
         const result = (await finish(service, 'opportunities/runs', run.id, 'run')).run;
-        console.log('LIVE_SOCIAL_RESULT', JSON.stringify({ phase, status: result.status, results: result.results.length, error: result.errorMessage }));
+        const progress = result.sourceProgress.find(item => item.source === source);
+        console.log('LIVE_SOCIAL_RESULT', JSON.stringify({ phase, status: result.status, results: result.results.length, actor: progress?.actorId, message: progress?.message, error: result.errorMessage }));
         assert.ok(result.results.length <= 1);
         if (result.results.length && ['completed', 'cancelled'].includes(result.status)) {
           await call(service, `opportunities/runs/${run.id}/results`, 'PATCH', { resultIds: [result.results[0].id] });

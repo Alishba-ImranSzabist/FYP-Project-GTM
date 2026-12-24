@@ -67,6 +67,7 @@ test("Promotional API generates, stores, approves and downloads promotional medi
     const imageSizes = [];
     let simulateImageFailure = false;
     let simulateTextFailure = false;
+    let simulateQwenOutage = false;
     let imageGate;
     if (!live) {
       process.env.CLOUDFLARE_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -88,6 +89,7 @@ test("Promotional API generates, stores, approves and downloads promotional medi
       }
       counters.text += 1;
       if (live) return originalFetch(url, options);
+      if (simulateQwenOutage && address.endsWith("/chat/completions")) return new Response("Error 1033", { status: 530 });
       const body = JSON.parse(options.body);
       const userPrompt = body.messages?.at(-1)?.content || body.contents?.[0]?.parts?.[0]?.text;
       const request = JSON.parse(userPrompt);
@@ -236,6 +238,7 @@ test("Promotional API generates, stores, approves and downloads promotional medi
       const start = Date.now();
       const prompt = await request("/prompt", "POST", actor, { [sourceField]: id, type });
       assert.equal(prompt.status, 200, `${type} prompt: ${prompt.data.message}`);
+      assert.ok(new Date(prompt.data.data.expiresAt).getTime() > Date.now());
       const draftInput = { [sourceField]: id, type, prompt: prompt.data.data.prompt, promptId: prompt.data.data.id,
         requestId: randomUUID() };
       generatedPrompts.set(type, draftInput);
@@ -355,7 +358,9 @@ test("Promotional API generates, stores, approves and downloads promotional medi
       assert.equal((await request("", "POST", actor, { regenerateId: parent.id, requestId: randomUUID() })).status, 429);
       const expired = generatedPrompts.get("Advertisement");
       await PromoPrompt.updateOne({ _id: expired.promptId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
-      assert.equal((await request("", "POST", actor, { ...expired, requestId: randomUUID() })).status, 409);
+      const expiredResult = await request("", "POST", actor, { ...expired, requestId: randomUUID() });
+      assert.equal(expiredResult.status, 409);
+      assert.match(expiredResult.data.errors.promptId, /Generate a new prompt/);
       const beforeFailure = (await request("", "GET", actor)).data.data.length;
       simulateTextFailure = true;
       const textFailure = await request("", "POST", actor,
@@ -363,6 +368,11 @@ test("Promotional API generates, stores, approves and downloads promotional medi
       assert.equal(textFailure.status, 502);
       assert.equal((await request("", "GET", actor)).data.data.length, beforeFailure);
       assert.ok((await request("/admin/logs", "GET", admin)).data.data.some(log => log.status === "Failed"));
+      simulateTextFailure = false;
+      simulateQwenOutage = true;
+      const fallback = await request("/prompt", "POST", actor, promptBody);
+      assert.equal(fallback.status, 200, fallback.data.message);
+      assert.match(fallback.data.data.model, /^gemini-/);
       console.log("PROMO_ERROR_RECOVERY_OK", JSON.stringify({ retryRestored: true, quotaBlocked: true, duplicatePrevented: true }));
     }
   } finally {

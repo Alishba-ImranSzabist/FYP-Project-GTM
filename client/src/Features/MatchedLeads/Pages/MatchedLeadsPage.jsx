@@ -37,31 +37,44 @@ export function PipelinePage({ config }) {
   const {user, logout} = useAuth();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const { title, historyTitle, contextLabel, contextParam, leadLabel, qualificationPath, panel, icon: Icon, ContactCells,
+  const contextId = params.get(config.contextParam) || '';
+  const viewKey = `gtm:pipeline:${user?.id || user?._id}:${config.contextParam}:${contextId}`;
+  return <PanelShell config={config.panel} user={user} compactHeader onLogout={async () => {await logout(); navigate(ROUTES.home, {replace:true});}}>
+    <PipelineWorkspace key={viewKey} config={config} user={user} contextId={contextId} viewKey={viewKey}
+      onSelectContext={id => setParams(id ? { [config.contextParam]: id } : {})}/>
+  </PanelShell>;
+}
+
+function PipelineWorkspace({ config, user, contextId, viewKey, onSelectContext }) {
+  const navigate = useNavigate();
+  const { title, historyTitle, contextLabel, contextParam, leadLabel, qualificationPath, icon: Icon, ContactCells,
     emptyContexts, previousStages } = config;
   const contextName = contextLabel.toLowerCase();
-  const pipeline = useMatchedLeads(params.get(contextParam) || '', {
-    api: config.api, title, historyTitle, previousStages: previousStages && ((leads, contextId) => previousStages(user, leads, contextId)),
+  const pipeline = useMatchedLeads(contextId, {
+    api: config.api, title, historyTitle, viewKey, previousStages: previousStages && ((leads, id) => previousStages(user, leads, id)),
   });
   const { confirm, confirmation } = useConfirmation();
   const orderedContexts = pipeline.contexts.toSorted((left, right) =>
     Number(right.approvedCount > 0) - Number(left.approvedCount > 0));
 
   function selectContext(id) {
-    if (pipeline.saving || id === (pipeline.context?.id || '')) return;
-    const switchContext = () => setParams(id ? { [contextParam]: id } : {});
+    if (pipeline.saving || id === contextId) return;
     if (pipeline.dirty) {
-      confirm({ title: `Switch ${contextName}?`, message: 'Unsaved stage changes will be discarded.', action: `Switch ${contextName}` }, switchContext);
-    } else switchContext();
+      confirm({ title: `Switch ${contextName}?`, message: 'Unsaved stage changes will be discarded.', action: `Switch ${contextName}` }, () => {
+        pipeline.discardStageDraft();
+        onSelectContext(id);
+      });
+    } else onSelectContext(id);
   }
 
-  return <PanelShell config={panel} user={user} compactHeader onLogout={async () => {await logout(); navigate(ROUTES.home, {replace:true});}}>
-    <div className="slq-page ml-page">
+  return <div className="slq-page ml-page">
       <Link className="slq-back" to={qualificationPath} onClick={event => {
         if (!pipeline.dirty) return;
         event.preventDefault();
-        confirm({ title: `Leave ${title}?`, message: 'Unsaved stage changes will be discarded.', action: 'Leave page' },
-          () => navigate(qualificationPath));
+        confirm({ title: `Leave ${title}?`, message: 'Unsaved stage changes will be discarded.', action: 'Leave page' }, () => {
+          pipeline.discardStageDraft();
+          navigate(qualificationPath);
+        });
       }}><ArrowLeft size={16}/> Back to Lead Qualification</Link>
       <h1><Icon size={26}/> {title}</h1>
       <p>Choose a {contextName}, then select approved leads to save or discard.</p>
@@ -96,8 +109,9 @@ export function PipelinePage({ config }) {
         {!pipeline.loading && !pipeline.error && (pipeline.context ? !pipeline.visible.length &&
           <p className="slq-empty">{pipeline.viewHistory ? 'No saved or discarded leads match this view.' : 'No approved leads match this view.'}</p> : !pipeline.contexts.length &&
           <p className="slq-empty">{emptyContexts}</p>)}
+        {!pipeline.loading && !pipeline.error && pipeline.contexts.length > 0 && !pipeline.context &&
+          <p className="slq-empty">{contextId ? `This ${contextName} is no longer available. Choose another ${contextName}.` : `Choose a ${contextName} to see its approved leads.`}</p>}
       </section>
       {confirmation}
-    </div>
-  </PanelShell>;
+  </div>;
 }

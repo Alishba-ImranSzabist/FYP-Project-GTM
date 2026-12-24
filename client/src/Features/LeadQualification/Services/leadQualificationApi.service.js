@@ -2,7 +2,8 @@ import { request } from "../../AIRecommendations/Services/recommendationApi.serv
 
 export const leadQualificationApi = {
   history: async () => (await request("/lead-qualification/history")).runs,
-  run: async (body) => (await request("/lead-qualification/runs", { method: "POST", body })).run,
+  run: async (body) => (await request("/lead-qualification/runs", { method: "POST", body, signal: AbortSignal.timeout(25000) })).run,
+  requestStatus: async (id) => (await request(`/lead-qualification/requests/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(8000) })).run,
   deleteRun: async (runId) => request(`/lead-qualification/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }),
   decide: async (runId, leadId, decision) => (await request(
     `/lead-qualification/runs/${encodeURIComponent(runId)}/leads/${encodeURIComponent(leadId)}/decision`,

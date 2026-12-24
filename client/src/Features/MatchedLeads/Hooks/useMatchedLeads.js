@@ -1,16 +1,20 @@
-import { useEffect, useState } from 'react';
-import { filterLeads, STAGES } from '../Services/matchedLeadsService';
+import { useEffect, useRef, useState } from 'react';
+import { filterLeads, pipelineEntryId, STAGES } from '../Services/matchedLeadsService';
+import { readQualificationView, saveQualificationView } from '../../LeadQualification/Services/qualificationView';
 
-export default function useMatchedLeads(contextId, { api, title, historyTitle, previousStages }) {
+export default function useMatchedLeads(contextId, { api, title, historyTitle, previousStages, viewKey }) {
+  const [restored] = useState(() => readQualificationView(viewKey));
   const [contexts, setContexts] = useState([]);
   const [contextsReady, setContextsReady] = useState(false);
   const [loaded, setLoaded] = useState({ contextId: '', leads: [] });
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('All');
-  const [edits, setEdits] = useState({});
-  const [selection, setSelection] = useState(new Set());
-  const [viewHistory, setViewHistory] = useState(false);
+  const [query, setQuery] = useState(typeof restored.query === 'string' ? restored.query : '');
+  const [filter, setFilter] = useState(STAGES.includes(restored.filter) ? restored.filter : 'All');
+  const [edits, setEdits] = useState(() => Object.fromEntries(Object.entries(restored.edits || {}).filter(([, stage]) => STAGES.includes(stage))));
+  const [selection, setSelection] = useState(() => new Set(Array.isArray(restored.selection) ? restored.selection : []));
+  const [viewHistory, setViewHistory] = useState(restored.viewHistory === true);
   const [saving, setSaving] = useState('');
+  const savingRef = useRef(false);
+  const draftRevision = useRef(restored.revision);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState(0);
@@ -33,23 +37,17 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
   }, [api, retry]);
 
   useEffect(() => {
-    setEdits({});
-    setSelection(new Set());
-    if (!contextId) setViewHistory(false);
-    setQuery('');
-    setFilter('All');
-    setError('');
-    setNotice('');
-  }, [contextId]);
-
-  useEffect(() => {
     if (!activeContextId) return;
     let current = true;
-    api.leads(activeContextId).then(items => {
+    api.leads(activeContextId).then(({ leads: items, revision }) => {
       if (current) {
-        setLoaded({ contextId: activeContextId, leads: items });
+        const sameRevision = draftRevision.current === revision;
+        draftRevision.current = revision;
+        setLoaded({ contextId: activeContextId, leads: items, revision });
         const savedKeys = new Set(items.filter(lead => lead.state === 'Saved').map(lead => lead.key));
-        setEdits(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => savedKeys.has(key))));
+        const entries = new Set(items.filter(lead => lead.state !== 'Discarded').map(pipelineEntryId));
+        setEdits(previous => sameRevision ? Object.fromEntries(Object.entries(previous).filter(([key]) => savedKeys.has(key))) : {});
+        setSelection(previous => new Set([...previous].filter(id => entries.has(id))));
       }
     }).catch(err => {
       if (current) {
@@ -59,6 +57,11 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
     });
     return () => { current = false; };
   }, [activeContextId, api, retry]);
+
+  useEffect(() => {
+    if (!contextId || loaded.contextId !== contextId || loaded.revision === undefined) return;
+    saveQualificationView(viewKey, { query, filter, edits, selection: [...selection], viewHistory, revision: loaded.revision });
+  }, [viewKey, contextId, loaded.contextId, loaded.revision, query, filter, edits, selection, viewHistory]);
 
   function changeStage(key, stage) {
     const lead = leads.find(item => item.key === key && item.state === 'Saved');
@@ -77,15 +80,15 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
   const historyLeads = leads.filter(lead => lead.state !== 'Pending');
   const visible = filterLeads(viewHistory ? historyLeads : activeLeads, query, filter, edits);
   const selectable = visible.filter(lead => lead.state !== 'Discarded');
-  const selected = selectable.filter(lead => selection.has(lead.key));
+  const selected = selectable.filter(lead => selection.has(pipelineEntryId(lead)));
   const saveable = selected.filter(lead => lead.state === 'Pending');
 
-  function selectLeads(keys, checked) {
+  function selectLeads(entries, checked) {
     setSelection(previous => {
       const next = new Set(previous);
-      for (const key of keys) {
-        if (checked) next.add(key);
-        else next.delete(key);
+      for (const entry of entries) {
+        if (checked) next.add(entry);
+        else next.delete(entry);
       }
       return next;
     });
@@ -102,19 +105,21 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
   async function decide(decision) {
     const target = decision === 'Saved' ? saveable : selected;
     const stages = decision === 'Saved' ? { ...edits } : {};
-    if (saving || loading || !context || (!target.length && !Object.keys(stages).length)) return;
+    if (savingRef.current || loading || !context || (!target.length && !Object.keys(stages).length)) return;
     if (decision === 'Saved' && target.length && previousStages) {
       for (const [key, stage] of Object.entries(previousStages(target, contextId))) {
         if (STAGES.includes(stage)) stages[key] = stage;
       }
     }
+    savingRef.current = true;
     setSaving(decision);
     setError('');
     setNotice('');
     try {
       const items = target.map(({ key, runId, state }) => ({ key, runId, expectedState: state }));
-      const updated = await api.decide(contextId, { decision, items, stages });
-      setLoaded({ contextId, leads: updated });
+      const updated = await api.decide(contextId, { decision, items, stages, expectedRevision: loaded.revision });
+      draftRevision.current = updated.revision;
+      setLoaded({ contextId, ...updated });
       setSelection(new Set());
       if (decision === 'Saved') {
         setEdits({});
@@ -130,6 +135,7 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
     } catch (err) {
       setError(err.message);
     } finally {
+      savingRef.current = false;
       setSaving('');
     }
   }
@@ -137,6 +143,12 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
   function resetStageChanges() {
     setEdits({});
     setNotice('Unsaved changes discarded.');
+  }
+
+  function discardStageDraft() {
+    if (loaded.revision !== undefined) saveQualificationView(viewKey, {
+      query, filter, edits: {}, selection: [...selection], viewHistory, revision: loaded.revision,
+    });
   }
 
   function reload() {
@@ -150,5 +162,5 @@ export default function useMatchedLeads(contextId, { api, title, historyTitle, p
   return { contexts, context, loading, saving, activeLeads, historyLeads, visible, viewHistory, changeView,
     savedLeads: activeLeads.filter(lead => lead.state === 'Saved'), selectable, selected, selectLeads,
     canSave: saveable.length > 0 || dirty, query, setQuery, filter, setFilter, edits, changeStage,
-    save: () => decide('Saved'), discard: () => decide('Discarded'), resetStageChanges, reload, error, notice, dirty };
+    save: () => decide('Saved'), discard: () => decide('Discarded'), resetStageChanges, discardStageDraft, reload, error, notice, dirty };
 }

@@ -1,4 +1,4 @@
-import { request } from '../../AIRecommendations/Services/recommendationApi.service';
+import { wizardRequest as request } from '../../../utils/wizardRequest';
 
 export const stageDescriptions = {
   Qualified: 'Saved and ready for outreach.',
@@ -9,6 +9,7 @@ export const stageDescriptions = {
 };
 export const STAGES = Object.keys(stageDescriptions);
 export const effectiveStage = (lead, edits) => edits[lead.key] ?? lead.stage ?? 'Qualified';
+export const pipelineEntryId = ({ key, runId }) => `${runId}:${key}`;
 export function filterLeads(leads, query, stage, edits) {
   const term = query.trim().toLowerCase();
   return leads.filter(lead => [lead.name, lead.organizationName, lead.location, lead.contact?.email, lead.sourceDetails?.email]
@@ -17,10 +18,11 @@ export function filterLeads(leads, query, stage, edits) {
 
 function createPipelineApi(path, contextList) {
   const base = `/lead-qualification/${path}`;
+  const validPipeline = data => Array.isArray(data?.leads) && Number.isSafeInteger(data.revision) && data.revision >= 0;
   return {
-    contexts: async () => (await request(`${base}/${contextList}`))[contextList],
-    leads: async (contextId) => (await request(`${base}/${encodeURIComponent(contextId)}`)).leads,
-    decide: async (contextId, body) => (await request(`${base}/${encodeURIComponent(contextId)}/selection`, { method: 'PATCH', body })).leads,
+    contexts: async () => (await request(`${base}/${contextList}`, { validate: data => Array.isArray(data?.[contextList]) }))[contextList],
+    leads: (contextId) => request(`${base}/${encodeURIComponent(contextId)}`, { validate: validPipeline }),
+    decide: (contextId, body) => request(`${base}/${encodeURIComponent(contextId)}/selection`, { method: 'PATCH', body, validate: validPipeline }),
   };
 }
 
