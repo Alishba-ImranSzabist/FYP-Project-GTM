@@ -31,6 +31,7 @@ function Workspace({ owner, role }) {
   const [sourceId, setSourceId] = useState(session.sourceId || '');
   const [type, setType] = useState(types.includes(session.type) ? session.type : 'Post');
   const [promptRecord, setPromptRecord] = useState(session.promptRecord || null);
+  const [promptBlocked, setPromptBlocked] = useState(Boolean(session.promptBlocked));
   const [prompt, setPrompt] = useState(session.prompt || '');
   const [promptLoading, setPromptLoading] = useState(false);
   const [promptRevision, setPromptRevision] = useState(0);
@@ -65,11 +66,11 @@ function Workspace({ owner, role }) {
       ? { ...Object.fromEntries(fields.map(([key]) => [key, item[key]])), ...(item.type === 'Reel' && { scenes: item.scenes }) }
       : editing && session.itemId === activeItemId ? session.editValues : null;
     writeBusinessPromoSession(owner, {
-      step, sourceId, type, promptRecord, prompt, editingPrompt,
+      step, sourceId, type, promptRecord, prompt, editingPrompt, promptBlocked,
       itemId: activeItemId, editing, editValues, editVersion: item?.updatedAt || session.editVersion,
       fullPreview, progress, generation: generation.current, query, filter, typeFilter,
     }, role);
-  }, [owner, step, sourceId, type, promptRecord, prompt, editingPrompt, activeItemId, item, editing,
+  }, [owner, step, sourceId, type, promptRecord, prompt, editingPrompt, promptBlocked, activeItemId, item, editing,
     fullPreview, progress, recoveryState, busy, restoring, query, filter, typeFilter]);
 
   useEffect(() => {
@@ -182,6 +183,7 @@ function Workspace({ owner, role }) {
     setSourceId(id);
     setType(nextType);
     setPromptRecord(null);
+    setPromptBlocked(false);
     promptRequest.current = null;
     setPrompt('');
     setEditingPrompt(false);
@@ -195,7 +197,12 @@ function Workspace({ owner, role }) {
   }
 
   function start(regenerate = false) {
-    if (lock.current || (!regenerate && (!source || !promptRecord || !prompt.trim()))) return;
+    if (lock.current || (!regenerate && (!source || !promptRecord || !prompt.trim() || promptBlocked))) return;
+    if (!regenerate && new Date(promptRecord.expiresAt).getTime() <= Date.now()) {
+      setPromptBlocked(true);
+      setNotice('Your generated prompt expired. Generate a new prompt.');
+      return;
+    }
     const body = regenerate ? { regenerateId: item.id } : {
       [sourceField]: sourceId, type, promptId: promptRecord.id, prompt: prompt.trim(),
     };
@@ -241,7 +248,12 @@ function Workspace({ owner, role }) {
       if (draft) {
         try { recordItem(await api.content(draft.id)); } catch { /* Saved draft can be restored later. */ }
         setProgress(5);
-      } else if (e.status === 0 || e.status === 409) {
+      } else if (e.fieldErrors?.promptId && !body.regenerateId) {
+        generation.current = null;
+        setRecoveryState('');
+        setPromptBlocked(true);
+        setStep(1);
+      } else if (e.status === 0 || e.status === 409 || e.status >= 500) {
         setRecoveryState('checking');
       } else {
         generation.current = null;
@@ -381,10 +393,11 @@ function Workspace({ owner, role }) {
       <textarea aria-label="Content generation prompt" rows={5} value={prompt} maxLength={4000} readOnly={!editingPrompt} onChange={e => setPrompt(e.target.value)}/>
       <div className="pc-row">
         {promptRecord?.allowReset && <button onClick={() => { setPrompt(promptRecord.prompt); setEditingPrompt(false); }}>Reset to AI Prompt</button>}
-        <button disabled={promptLoading} onClick={() => { setPromptRecord(null); setPrompt(''); setEditingPrompt(false); setPromptRevision(value => value + 1); }}>Regenerate Prompt</button>
+        <button disabled={promptLoading} onClick={() => { setPromptRecord(null); setPromptBlocked(false); setPrompt(''); setEditingPrompt(false); setPromptRevision(value => value + 1); }}>Regenerate Prompt</button>
         {editingPrompt && <button onClick={() => setEditingPrompt(false)} disabled={!prompt.trim()}>Save Prompt</button>}
       </div>
-      <div className="pc-row"><button onClick={() => navigate(0)}><ArrowLeft size={16}/> Back</button><button className="pc-primary" disabled={!source || !promptRecord || !prompt.trim() || editingPrompt || promptLoading} onClick={() => start()}><Sparkles size={16}/> Generate Content</button></div>
+      {promptBlocked && <small role="status">Regenerate the prompt to continue.</small>}
+      <div className="pc-row"><button onClick={() => navigate(0)}><ArrowLeft size={16}/> Back</button><button className="pc-primary" disabled={!source || !promptRecord || !prompt.trim() || editingPrompt || promptLoading || promptBlocked} onClick={() => start()}><Sparkles size={16}/> Generate Content</button></div>
     </section>}
 
     {step === 2 && <section className="pc-card">

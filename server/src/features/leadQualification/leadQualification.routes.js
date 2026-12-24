@@ -6,24 +6,29 @@ import { validate } from "../../middleware/validate.js";
 import { USER_ROLES } from "../users/user.model.js";
 import { BusinessLeadQualificationRun, ServiceLeadQualificationRun, MATCHED_LEAD_STAGES } from "./leadQualification.models.js";
 import { qualificationStatus } from "./qualificationPolicy.js";
-import { decideBusinessPipelineLeads, decideMatchedLeads, listBusinessPipelineLeads, listLeadPipelineCampaigns,
-  listMatchedLeadServices, listMatchedLeads, saveMatchedLeadStages } from "./matchedLeads.service.js";
+import { decideBusinessPipelineLeads, decideMatchedLeads, getBusinessLeadPipeline, getMatchedLeadPipeline,
+  listLeadPipelineCampaigns, listMatchedLeadServices, saveMatchedLeadStages } from "./matchedLeads.service.js";
 import * as qualification from "./leadQualification.service.js";
 
 const router = Router();
 const id = z.string().regex(/^[a-f\d]{24}$/i, "Enter a valid ID.");
+const requestId = z.string().regex(/^[a-f\d]{24}$/i, "Enter a valid qualification request ID.");
 const matchedLeadKey = z.string().regex(/^[a-f0-9]{64}$/);
 const stageChanges = z.record(matchedLeadKey, z.enum(MATCHED_LEAD_STAGES));
 const pipelineSelection = z.object({
-  items: z.array(z.object({ key: matchedLeadKey, runId: id, expectedState: z.enum(["Pending", "Saved"]) }).strict()),
+  items: z.array(z.object({ key: matchedLeadKey, runId: id, expectedState: z.enum(["Pending", "Saved"]) }).strict())
+    .refine(items => new Set(items.map(({ key, runId }) => `${key}:${runId.toLowerCase()}`)).size === items.length, "Select each lead only once."),
   decision: z.enum(["Saved", "Discarded"]),
   stages: stageChanges.default({}),
+  expectedRevision: z.number().int().nonnegative().optional(),
 }).strict().refine(({ items, decision, stages }) => decision === "Saved"
   ? items.every(({ expectedState }) => expectedState === "Pending") && Boolean(items.length || Object.keys(stages).length)
   : Boolean(items.length) && !Object.keys(stages).length, "Select leads or edit stages first.");
 const runInput = z.object({
   runId: id,
-  leadIds: z.array(z.string().trim().min(1).max(128)).min(1).max(100),
+  requestId: requestId.optional(),
+  leadIds: z.array(z.string().trim().min(1).max(128)).min(1).max(100)
+    .refine(ids => new Set(ids).size === ids.length, "Select each saved lead only once."),
   model: z.string().trim().min(1).max(100).default("auto"),
   style: z.enum(["conservative", "balanced", "creative"]).default("balanced"),
 }).strict();
@@ -34,7 +39,7 @@ router.get("/matched-leads/services", authorize(USER_ROLES.SERVICE_PROVIDER), as
 }));
 router.get("/matched-leads/:serviceId", authorize(USER_ROLES.SERVICE_PROVIDER),
   validate(z.object({ serviceId: id }), "params"), asyncHandler(async (req, res) => {
-    sendSuccess(res, { leads: await listMatchedLeads(req.user._id, req.params.serviceId) });
+    sendSuccess(res, await getMatchedLeadPipeline(req.user._id, req.params.serviceId));
   }));
 router.patch("/matched-leads/:serviceId/stages", authorize(USER_ROLES.SERVICE_PROVIDER),
   validate(z.object({ serviceId: id }), "params"),
@@ -48,20 +53,20 @@ router.patch("/matched-leads/:serviceId/selection", authorize(USER_ROLES.SERVICE
   validate(z.object({ serviceId: id }), "params"),
   validate(pipelineSelection),
   asyncHandler(async (req, res) => {
-    const { items, decision, stages } = req.body;
-    sendSuccess(res, { leads: await decideMatchedLeads(req.user._id, req.params.serviceId, { items, decision }, stages) });
+    const { stages, ...selection } = req.body;
+    sendSuccess(res, await decideMatchedLeads(req.user._id, req.params.serviceId, selection, stages));
   }));
 router.get("/lead-pipeline/campaigns", authorize(USER_ROLES.BUSINESS), asyncHandler(async (req, res) => {
   sendSuccess(res, { campaigns: await listLeadPipelineCampaigns(req.user._id) });
 }));
 router.get("/lead-pipeline/:campaignId", authorize(USER_ROLES.BUSINESS),
   validate(z.object({ campaignId: id }), "params"), asyncHandler(async (req, res) => {
-    sendSuccess(res, { leads: await listBusinessPipelineLeads(req.user._id, req.params.campaignId) });
+    sendSuccess(res, await getBusinessLeadPipeline(req.user._id, req.params.campaignId));
   }));
 router.patch("/lead-pipeline/:campaignId/selection", authorize(USER_ROLES.BUSINESS),
   validate(z.object({ campaignId: id }), "params"), validate(pipelineSelection), asyncHandler(async (req, res) => {
-    const { items, decision, stages } = req.body;
-    sendSuccess(res, { leads: await decideBusinessPipelineLeads(req.user._id, req.params.campaignId, { items, decision }, stages) });
+    const { stages, ...selection } = req.body;
+    sendSuccess(res, await decideBusinessPipelineLeads(req.user._id, req.params.campaignId, selection, stages));
   }));
 
 router.get("/history", asyncHandler(async (req, res) => {
@@ -72,6 +77,10 @@ router.post("/runs", validate(runInput), asyncHandler(async (req, res) => {
   const role = req.user.role === USER_ROLES.BUSINESS ? "Business" : "Service";
   const run = await qualification.createQualificationRun(req.user._id, role, req.body);
   sendSuccess(res, { run }, "Leads qualified.", 201);
+}));
+router.get("/requests/:requestId", validate(z.object({ requestId }), "params"), asyncHandler(async (req, res) => {
+  const role = req.user.role === USER_ROLES.BUSINESS ? "Business" : "Service";
+  sendSuccess(res, { run: await qualification.getQualificationRequest(req.user._id, role, req.params.requestId) });
 }));
 router.get("/runs/:id", validate(z.object({ id }), "params"), asyncHandler(async (req, res) => {
   const role = req.user.role === USER_ROLES.BUSINESS ? "Business" : "Service";
@@ -102,9 +111,8 @@ adminQualificationRouter.put("/config", validate(z.object({
     const config = await qualification.saveQualificationConfig(req.user._id, req.body);
     sendSuccess(res, { config }, "Lead qualification settings saved.");
   }));
-adminQualificationRouter.get("/logs", asyncHandler(async (req, res) => {
-  const days = Math.min(90, Math.max(1, Number(req.query.days) || 30));
-  const scope = { hiddenFromHistory: { $ne: true }, createdAt: { $gte: new Date(Date.now() - days * 86400000) } };
+adminQualificationRouter.get("/logs", validate(z.object({ days: z.coerce.number().int().min(1).max(90).default(30) }).strict(), "query"), asyncHandler(async (req, res) => {
+  const scope = { status: { $in: ["completed", "failed"] }, hiddenFromHistory: { $ne: true }, createdAt: { $gte: new Date(Date.now() - req.query.days * 86400000) } };
   const batches = await Promise.all([BusinessLeadQualificationRun, ServiceLeadQualificationRun].map((Run) =>
     Run.find(scope).sort({ createdAt: -1, _id: -1 }).limit(200).populate("userId", "fullName companyName role").lean()));
   const runs = batches.flat().sort((a, b) => b.createdAt - a.createdAt || String(b._id).localeCompare(String(a._id))).slice(0, 200);

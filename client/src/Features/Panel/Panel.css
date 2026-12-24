@@ -674,7 +674,7 @@
   letter-spacing: var(--tracking-tight);
   color: var(--color-ink);
 }
-.prof__head p { color: var(--color-muted); }
+.prof__head p { color: var(--color-heading); }
 
 .prof__card {
   display: grid;
@@ -709,7 +709,7 @@
 }
 .prof__avatar img { width: 100%; height: 100%; object-fit: cover; }
 .prof__photo-actions { display: grid; gap: 0.3rem; justify-items: start; }
-.prof__photo-actions small { font-size: var(--text-xs); color: var(--color-subtle); }
+.prof__photo-actions small { font-size: var(--text-xs); color: var(--color-heading); }
 .prof__link {
   padding: 0;
   border: 0;
@@ -719,7 +719,7 @@
   color: var(--color-primary);
 }
 .prof__link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.prof__link--muted { color: var(--color-muted); }
+.prof__link--muted { color: var(--color-heading); }
 .prof__link--muted:hover { color: var(--color-danger); }
 .prof__error { color: var(--color-danger) !important; }
 
@@ -747,7 +747,7 @@
 .prof__cancel {
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
-  color: var(--color-muted);
+  color: var(--color-heading);
 }
 .prof__cancel:hover { color: var(--color-primary); }
 
@@ -767,7 +767,7 @@
   letter-spacing: var(--tracking-tight);
   color: var(--color-ink);
 }
-.prof__card-intro { font-size: var(--text-sm); color: var(--color-muted); }
+.prof__card-intro { font-size: var(--text-sm); color: var(--color-heading); }
 
 /* page layout: main column + sidebar */
 .prof__layout {
@@ -885,14 +885,14 @@
   display: flex;
   align-items: center;
   gap: 0.55rem;
-  color: var(--color-muted);
+  color: var(--color-heading);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
 }
 .prof__step svg { flex: none; color: var(--color-charcoal-300); }
 .prof__step.is-done { color: var(--color-success); }
 .prof__step.is-done svg { color: var(--color-success); }
-.prof__step small { color: var(--color-subtle); }
+.prof__step small { color: var(--color-heading); }
 
 /* read-only profile summary (view mode) */
 .prof__summary {
@@ -908,7 +908,7 @@
   font-weight: var(--weight-bold);
   letter-spacing: var(--tracking-wide);
   text-transform: uppercase;
-  color: var(--color-subtle);
+  color: var(--color-heading);
 }
 .prof__summary-item dd {
   margin: 0;
@@ -917,7 +917,7 @@
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
-.prof__empty-text { color: var(--color-subtle); font-style: italic; font-weight: var(--weight-regular, 400); }
+.prof__empty-text { color: var(--color-heading); font-style: italic; font-weight: var(--weight-regular, 400); }
 .prof__links { display: grid; gap: 0.3rem; }
 .prof__links a {
   display: inline-flex;
@@ -940,7 +940,7 @@
   font-size: var(--text-sm);
 }
 .prof__facts li + li { border-top: 1px solid var(--color-border); padding-top: 0.7rem; }
-.prof__facts span { color: var(--color-muted); flex: none; }
+.prof__facts span { color: var(--color-heading); flex: none; }
 .prof__facts strong {
   color: var(--color-ink);
   font-weight: var(--weight-semibold);
@@ -976,8 +976,10 @@
 .rpf__hint {
   margin-top: 0.25rem;
   font-size: var(--text-xs);
-  color: var(--color-muted);
+  color: var(--color-heading);
 }
+.prof .field__hint,
+.prof .field__input::placeholder { color: var(--color-heading); }
 .rpf__grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

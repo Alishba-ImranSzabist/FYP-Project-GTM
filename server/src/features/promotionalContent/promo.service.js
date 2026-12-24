@@ -38,7 +38,7 @@ export async function createPromoPrompt(userId, input, role = "business") {
     promptVersion: config.version, expiresAt: new Date(Date.now() + 86400000),
   });
   return { id: String(record._id), prompt: record.prompt, model: record.model,
-    allowEdit: config.allowEdit, allowReset: config.allowReset };
+    allowEdit: config.allowEdit, allowReset: config.allowReset, expiresAt: record.expiresAt };
 }
 
 async function findContent(userId, id, role = "business") {
@@ -115,7 +115,10 @@ export async function createPromoContent(userId, input, role = "business") {
     const generated = await PromoPrompt.findOne({
       _id: input.promptId, userId, ...roleScope(role), [field]: sourceId, type, expiresAt: { $gt: new Date() },
     });
-    if (!generated || generated.promptVersion !== config.version) throw ApiError.conflict("Your generated prompt expired or settings changed. Generate a new prompt.");
+    if (!generated || generated.promptVersion !== config.version) {
+      const message = "Your generated prompt expired or settings changed. Generate a new prompt.";
+      throw ApiError.conflict(message, { promptId: message });
+    }
     if (!config.allowEdit && input.prompt !== generated.prompt) throw ApiError.forbidden("The administrator disabled prompt customization.");
     prompt = input.prompt;
   }

@@ -16,6 +16,14 @@ const criteriaLabels = {
   Business: ["Campaign fit", "Audience fit", "Purchase intent", "Location relevance", "Contact completeness"],
   Service: ["Service fit", "Client fit", "Service demand", "Location relevance", "Contact completeness"],
 };
+const leaseMs = 45000;
+const interruptedMessage = "Qualification was interrupted. Your selection is saved. Start a new qualification when ready.";
+
+async function expireInterruptedRuns(Run, userId) {
+  await Run.updateMany({ userId, status: "running", leaseUntil: { $lte: new Date() } }, {
+    $set: { status: "failed", errorMessage: interruptedMessage }, $unset: { leaseUntil: 1 },
+  });
+}
 const verifiedEmail = (email, status) => Boolean(email && ["verified", "deliverable"].includes(String(status || "").toLowerCase()));
 const verifiedPhone = (number, source, status) => Boolean(number && (
   source === "Apollo" || ["verified", "valid", "active", "connected", "mobile", "work direct"].includes(String(status || "").toLowerCase())
@@ -58,7 +66,7 @@ export async function saveQualificationConfig(adminId, input) {
   const updated = await LeadQualificationConfig.findOneAndUpdate({ _id: current._id, version: current.version }, {
     $set: { business: input.Business, service: input.Service, enabled: input.enabled, instructions: input.instructions, updatedBy: adminId },
     $inc: { version: 1 },
-  }, { new: true, runValidators: true }).lean();
+  }, { returnDocument: "after", runValidators: true }).lean();
   if (!updated) throw ApiError.conflict("Qualification settings changed. Reload them before saving.");
   return updated;
 }
@@ -155,7 +163,7 @@ function validateAssessment(text) {
   if (!Array.isArray(parsed.criteria) || parsed.criteria.length !== 5 || typeof parsed.rationale !== "string") {
     throw new ApiError(502, "The AI model returned an incomplete lead assessment.");
   }
-  if (parsed.criteria.some((item) => !Number.isInteger(item.rating) || item.rating < 0 || item.rating > 100 ||
+  if (parsed.criteria.some((item) => !item || !Number.isInteger(item.rating) || item.rating < 0 || item.rating > 100 ||
     typeof item.criterion !== "string" || typeof item.evidence !== "string" || !item.evidence.trim())) {
     throw new ApiError(502, "The AI model returned invalid lead score details.");
   }
@@ -164,7 +172,7 @@ function validateAssessment(text) {
 
 async function loadContext(userId, role, runId) {
   if (role === "Business") {
-    const job = await DataCollectionJob.findOne({ _id: runId, userId, hiddenFromSavedHistory: { $ne: true } }).lean();
+    const job = await DataCollectionJob.findOne({ _id: runId, userId, status: { $in: ["completed", "cancelled", "failed"] }, hiddenFromSavedHistory: { $ne: true } }).lean();
     if (!job) throw ApiError.notFound("Saved business collection not found.");
     const campaign = await Campaign.findOne({ _id: job.campaignId, userId }).lean();
     if (!campaign) throw ApiError.notFound("Campaign for this collection was not found.");
@@ -185,6 +193,12 @@ export async function createQualificationRun(userId, role, input) {
   const startedAt = Date.now();
   if (!/^[a-f\d]{24}$/i.test(input.runId)) throw ApiError.badRequest("Choose a valid saved history item.");
   if (!input.leadIds.length || input.leadIds.length > 100) throw ApiError.badRequest("Select between 1 and 100 leads per qualification run.");
+  if (role === "Business" && input.leadIds.some(id => !/^[a-f\d]{24}$/i.test(id))) throw ApiError.badRequest("Choose valid saved business leads.");
+  await expireInterruptedRuns(Run, userId);
+  if (input.requestId) {
+    const existing = await Run.findOne({ userId, requestId: input.requestId, hiddenFromHistory: { $ne: true } }).lean();
+    if (existing) return serializeRun(existing);
+  }
   const [admin, aiConfig, source] = await Promise.all([
     getQualificationConfig(), getOrCreateRecommendationConfig(), loadContext(userId, role, input.runId),
   ]);
@@ -219,8 +233,32 @@ export async function createQualificationRun(userId, role, input) {
   };
   const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
   const contactVerificationState = {};
+  let pending;
+  try {
+    pending = await Run.create({ userId, role, sourceRunId: source.runId, contextId: source.contextId,
+      title: source.title, model: requested, style: input.style || "balanced", status: "running",
+      requestId: input.requestId, leaseUntil: new Date(Date.now() + leaseMs), configVersion: admin.version });
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const existing = input.requestId && await Run.findOne({ userId, requestId: input.requestId, hiddenFromHistory: { $ne: true } }).lean();
+    if (existing) return serializeRun(existing);
+    throw ApiError.conflict("A qualification is already running for this account.");
+  }
+  const activeRun = { _id: pending._id, status: "running" };
+  let leaseLost = false;
+  const heartbeat = setInterval(() => {
+    Run.updateOne(activeRun, { $set: { leaseUntil: new Date(Date.now() + leaseMs) } }).then(result => {
+      if (!result.matchedCount) leaseLost = true;
+    }).catch(() => { /* The existing lease covers short database outages. */ });
+  }, leaseMs / 3);
+  heartbeat.unref();
+  const finish = (status, errorMessage = "") => Run.findOneAndUpdate(activeRun, {
+    $set: { status, errorMessage, providerModel: singleProviderModel() || "", leads: results, usage, durationMs: Date.now() - startedAt },
+    $unset: { leaseUntil: 1 },
+  }, { returnDocument: "after" });
   try {
     await mapWithConcurrency(sourceLeads, 3, async (record) => {
+      if (leaseLost) throw ApiError.conflict(interruptedMessage);
       const lead = mapLead(role, record);
       const verificationResult = await verifyLeadContacts(userId, role, record, lead, contactVerificationState);
       const { claimedEmailValues = [], ...contactVerification } = verificationResult;
@@ -255,16 +293,14 @@ export async function createQualificationRun(userId, role, input) {
         ...reachability, contactVerification });
     });
   } catch (error) {
-    await Run.create({ userId, role, sourceRunId: source.runId, contextId: source.contextId,
-      title: source.title, model: requested, providerModel: singleProviderModel(), style: input.style || "balanced",
-      status: "failed", errorMessage: String(error.message || "AI qualification failed.").slice(0, 400),
-      leads: results, configVersion: admin.version, usage, durationMs: Date.now() - startedAt });
+    if (error.fallbackReason === "invalid_response") error.message = "The AI models returned invalid lead score details. Try again shortly.";
+    await finish("failed", String(error.message || "AI qualification failed.").slice(0, 400));
     throw error;
+  } finally {
+    clearInterval(heartbeat);
   }
-  const doc = await Run.create({ userId, role, sourceRunId: source.runId, contextId: source.contextId,
-    title: source.title, model: requested, providerModel: singleProviderModel(),
-    style: input.style || "balanced", status: "completed", leads: results, configVersion: admin.version, usage,
-    durationMs: Date.now() - startedAt });
+  const doc = await finish("completed");
+  if (!doc) throw ApiError.conflict(interruptedMessage);
   return serializeRun(doc);
 }
 
@@ -281,8 +317,18 @@ export function serializeRun(doc) {
 }
 
 export async function listQualificationRuns(userId, role) {
-  const runs = await qualificationRunModel(role).find({ userId, role, hiddenFromHistory: { $ne: true } }).sort({ createdAt: -1 }).limit(50).lean();
+  const Run = qualificationRunModel(role);
+  await expireInterruptedRuns(Run, userId);
+  const runs = await Run.find({ userId, role, status: { $ne: "running" }, hiddenFromHistory: { $ne: true } }).sort({ createdAt: -1, _id: -1 }).limit(50).lean();
   return runs.map(serializeRun);
+}
+
+export async function getQualificationRequest(userId, role, requestId) {
+  const Run = qualificationRunModel(role);
+  await expireInterruptedRuns(Run, userId);
+  const run = await Run.findOne({ userId, requestId, hiddenFromHistory: { $ne: true } }).lean();
+  if (!run) throw ApiError.notFound("Qualification request not found.");
+  return serializeRun(run);
 }
 
 export async function getQualificationRun(userId, role, id) {
@@ -294,7 +340,7 @@ export async function getQualificationRun(userId, role, id) {
 export async function deleteQualificationRun(userId, role, id) {
   const Run = qualificationRunModel(role);
   const run = await Run.findOneAndUpdate(
-    { _id: id, userId, role, hiddenFromHistory: { $ne: true } },
+    { _id: id, userId, role, status: { $ne: "running" }, hiddenFromHistory: { $ne: true } },
     [{ $set: { hiddenFromHistory: true, leads: { $filter: {
       input: "$leads", as: "lead", cond: { $eq: ["$$lead.decision", "Approved"] },
     } } } }],
@@ -310,14 +356,15 @@ export async function decideQualificationLead(userId, role, runId, leadId, decis
   const pendingLead = { sourceLeadId: leadId, decision: { $in: ["Pending", null] } };
   if (decision === "Approved") pendingLead.score = { $gte: QUALIFIED_MIN_SCORE };
   const updated = await Run.findOneAndUpdate(
-    { ...scope, leads: { $elemMatch: pendingLead } },
+    { ...scope, status: "completed", leads: { $elemMatch: pendingLead } },
     { $set: { "leads.$.decision": decision } },
-    { new: true }
+    { returnDocument: "after" }
   );
   if (updated) return serializeRun(updated);
 
   const run = await Run.findOne(scope).lean();
   if (!run) throw ApiError.notFound("Qualification run not found.");
+  if (run.status !== "completed") throw ApiError.conflict("Only completed qualification runs can be reviewed for approval or rejection.");
   const lead = run.leads.find((item) => item.sourceLeadId === leadId);
   if (!lead) throw ApiError.notFound("Lead result not found.");
   if (lead.decision === decision) return serializeRun(run);

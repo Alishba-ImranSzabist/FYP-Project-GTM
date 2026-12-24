@@ -53,6 +53,9 @@ async function loadPipeline(config, userId, contextId) {
     config.Pipeline.findOne({ userId, [config.contextField]: contextId }).lean(),
     approvedRuns(config, userId, contextId),
   ]);
+  if (!runs.length && !await config.Context.exists({ _id: contextId, userId })) {
+    throw ApiError.notFound(`${config.contextLabel === "service" ? "Service" : "Campaign"} not found.`);
+  }
   const latest = new Map();
   const discarded = [];
   const kept = new Map();
@@ -78,6 +81,8 @@ async function loadPipeline(config, userId, contextId) {
   const leads = [...[...latest.values()].filter((lead) => lead.state !== "Discarded"), ...discarded];
   return { leads: leads.sort((a, b) => b.score - a.score), latest, saved };
 }
+
+const pipelineState = ({ leads, saved }) => ({ leads, revision: saved?.revision ?? 0 });
 
 async function decidePipeline(config, userId, contextId, selection, stages = {}) {
   const scope = { userId, [config.contextField]: contextId };
@@ -107,9 +112,12 @@ async function decidePipeline(config, userId, contextId, selection, stages = {})
     if (latest.get(key)?.state !== "Saved" && !newlySaved.has(key)) {
       throw ApiError.conflict("Save a lead to update its outreach stage.");
     }
-    changes[`stages.${key}`] = stage;
+    if (latest.get(key)?.stage !== stage || newlySaved.has(key)) changes[`stages.${key}`] = stage;
   }
-  if (!Object.keys(changes).length) return leads;
+  if (!Object.keys(changes).length) return pipelineState({ leads, saved });
+  if (selection.expectedRevision !== undefined && selection.expectedRevision !== (saved?.revision ?? 0)) {
+    throw ApiError.conflict(`${config.title} changed in another session. Reload and try again.`);
+  }
 
   const filter = { ...scope, revision: saved?.revision ?? { $exists: false } };
   const update = { $set: changes, $inc: { revision: 1 } };
@@ -124,15 +132,17 @@ async function decidePipeline(config, userId, contextId, selection, stages = {})
     if (error.code !== 11000) throw error;
     throw ApiError.conflict(`${config.title} changed in another session. Reload and try again.`);
   }
-  return (await loadPipeline(config, userId, contextId)).leads;
+  return pipelineState(await loadPipeline(config, userId, contextId));
 }
 
 export const listMatchedLeadServices = (userId) => listPipelineContexts(servicePipeline, userId);
-export const listMatchedLeads = async (userId, serviceId) => (await loadPipeline(servicePipeline, userId, serviceId)).leads;
+export const getMatchedLeadPipeline = async (userId, serviceId) => pipelineState(await loadPipeline(servicePipeline, userId, serviceId));
+export const listMatchedLeads = async (userId, serviceId) => (await getMatchedLeadPipeline(userId, serviceId)).leads;
 export const decideMatchedLeads = (userId, serviceId, selection, stages) => decidePipeline(servicePipeline, userId, serviceId, selection, stages);
 
 export const listLeadPipelineCampaigns = (userId) => listPipelineContexts(businessPipeline, userId);
-export const listBusinessPipelineLeads = async (userId, campaignId) => (await loadPipeline(businessPipeline, userId, campaignId)).leads;
+export const getBusinessLeadPipeline = async (userId, campaignId) => pipelineState(await loadPipeline(businessPipeline, userId, campaignId));
+export const listBusinessPipelineLeads = async (userId, campaignId) => (await getBusinessLeadPipeline(userId, campaignId)).leads;
 export const decideBusinessPipelineLeads = (userId, campaignId, selection, stages) => decidePipeline(businessPipeline, userId, campaignId, selection, stages);
 
 export async function saveMatchedLeadStages(userId, serviceId, stages) {

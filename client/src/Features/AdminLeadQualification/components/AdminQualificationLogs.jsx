@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Search } from 'lucide-react';
-import { dateError, localToday, nextDate } from '../Services/adminQualificationValidation';
+import { dateError, localToday } from '../Services/adminQualificationValidation';
 import RecommendationPicker from '../../AIRecommendations/components/RecommendationPicker';
 
 export default function AdminQualificationLogs({ runs }) {
@@ -20,9 +20,9 @@ export default function AdminQualificationLogs({ runs }) {
     options={values.map((item) => ({ value: item, label: item }))} onChange={(next) => { setValue(next); setPage(0); }}/>;
   return <section className="alqa-card"><div className="alqa-filters">
     {picker('Role', role, ['All', 'Business', 'Service'], setRole)}
-    {picker('Status', status, ['All', 'Completed', 'Failed', 'Processing'], setStatus)}
-    <label>From<input type="date" min={localToday()} aria-invalid={!!invalid} value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); }}/></label>
-    <label>To<input type="date" min={from && from >= localToday() ? nextDate(from) : localToday()} aria-invalid={!!invalid} value={to} onChange={(event) => { setTo(event.target.value); setPage(0); }}/></label>
+    {picker('Status', status, ['All', 'Completed', 'Failed'], setStatus)}
+    <label>From<input type="date" max={to || localToday()} aria-invalid={!!invalid} value={from} onChange={(event) => { setFrom(event.target.value); setPage(0); }}/></label>
+    <label>To<input type="date" min={from || undefined} max={localToday()} aria-invalid={!!invalid} value={to} onChange={(event) => { setTo(event.target.value); setPage(0); }}/></label>
     <label>Search<div className="alqa-search"><Search size={16}/><input placeholder="Search user, workspace or model" value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }}/></div></label>
   </div>
   {invalid && <p role="alert" style={{ color: '#BD3434' }}>{invalid}</p>}

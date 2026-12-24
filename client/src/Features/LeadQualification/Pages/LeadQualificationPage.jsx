@@ -66,7 +66,7 @@ export default function LeadQualificationPage(){
      setStep(0);
    }
  },[execution.phase,latestRun,step]);
- const selectionValid=!!campaign && !loading && chosen.length>0;
+ const selectionValid=!!campaign && !loading && chosen.length>0 && chosen.length<=100;
  const modelValid=aiModel==='auto'||aiModels.some(({id})=>id===aiModel);
  const modelOptions=aiModel!=='auto'&&!modelValid?[...aiModels,{id:aiModel,label:`${aiModel} (unavailable)`}]:aiModels;
  async function qualify(){
@@ -93,7 +93,7 @@ export default function LeadQualificationPage(){
  }
 
  async function decideLead(decision) {
-   if(qualifying||savingDecision||!run||!detail)return;
+   if(qualifying||savingDecision||run?.status!=='completed'||!detail)return;
    const current=run.leads.find(lead=>lead.id===detail.id);
    if(current?.decision!=='Pending'||(decision==='Approved'&&current.status!=='Qualified'))return;
    setSavingDecision(true);
@@ -142,7 +142,7 @@ export default function LeadQualificationPage(){
      {loading?<p>Loading saved leads…</p>:<LeadTable selectionDisabled={qualifying} leads={visible} selected={selected} onSelect={id=>setSelected(s=>s.includes(id)?s.filter(x=>x!==id):[...s,id])} onAll={()=>setSelected(s=>visible.every(l=>s.includes(l.id))?s.filter(id=>!visible.some(l=>l.id===id)):[...new Set([...s,...visible.map(l=>l.id)])])}/>}
      <div className="lq-row">
        <span>{chosen.length} leads selected</span>
-       {!selectionValid&&!loading&&<small role="status">{!campaign?'Select a saved campaign.':'Select at least one lead.'}</small>}
+       {!selectionValid&&!loading&&<small role="status">{!campaign?'Select a saved campaign.':chosen.length>100?'Select at most 100 leads.':'Select at least one lead.'}</small>}
        <div className="lq-actions">
          <button className="lq-btn" onClick={()=>setRetry(r=>r+1)}>Refresh</button>
          <button className="lq-btn" disabled={qualifying||!store.draft} onClick={resume}>Resume draft</button>
@@ -163,7 +163,7 @@ export default function LeadQualificationPage(){
  {step===2&&!run&&<section className="lq-card"><p>{qualifying?'Results will appear once qualification finishes.':'No qualification results yet.'}</p></section>}
  {step===2&&run&&<><p>{run.title} Â· AI qualification</p>{run.status==='failed'&&<p role="alert">{run.errorMessage}</p>}<div className="lq-stats">{['Qualified','Needs Review','Not Qualified'].map(s=><button key={s} className="lq-card" data-status={s} onClick={()=>setFilter(s)}>{s==='Qualified'?<CheckCircle2 size={18} aria-hidden="true"/>:s==='Needs Review'?<Clock3 size={18} aria-hidden="true"/>:<XCircle size={18} aria-hidden="true"/>} <strong>{s}</strong><h2>{run.leads.filter(l=>l.status===s).length}</h2></button>)}</div><section className="lq-card"><div className="lq-review-toolbar"><input aria-label="Search results" placeholder="Search leads" value={query} onChange={e=>setQuery(e.target.value)}/><RecommendationPicker label="Status" value={filter} options={['All','Qualified','Needs Review','Not Qualified'].map(value=>({value,label:value==='All'?'All statuses':value}))} onChange={setFilter}/><RecommendationPicker label="Score range" value={scoreFilter} options={['All',...qualificationBands.map(band=>band.range)].map(value=>({value,label:value==='All'?'All scores':value}))} onChange={setScoreFilter}/><RecommendationPicker label="Location" value={locationFilter} options={["All",...new Set(run.leads.map(l=>l.location).filter(Boolean))].map(value=>({value,label:value==='All'?'All locations':value}))} onChange={setLocationFilter}/><button className="lq-btn" onClick={()=>setStep(3)}><History size={16}/> Lead History</button></div><div className="lq-scroll"><table className="lq-review-table"><thead><tr>{['Lead','Company','Location','AI Score','Status','Decision','Action'].map(s=><th key={s}>{s}</th>)}</tr></thead><tbody>{results.map(l=><tr key={l.id}><td>{l.name}</td><td>{l.organizationName}</td><td>{l.location||'â€”'}</td><td><span className="lq-score-pill" data-band={scoreBand(l.score)}>{l.score}%</span></td><td><span data-status={l.status}>{l.status}</span></td><td>{l.decision}</td><td><button className="lq-btn" onClick={()=>{setRunId(run.id);setDetail(l);}}><Eye size={15}/> View details</button></td></tr>)}</tbody></table>{!results.length&&<p>No matching leads.</p>}</div></section></>}
  {step===3&&<section className="lq-card"><div className="lq-row"><h2>Lead History</h2><button className="lq-btn" disabled={qualifying} onClick={()=>{setStep(0);setQuery('');}}>New qualification</button></div>{!savedRuns.length&&<p>No qualification runs yet.</p>}{savedRuns.map(r=><div className="lq-row lq-history" key={r.id}><div><strong>{r.title}</strong><p>{new Date(r.createdAt).toLocaleString()} Â· {r.leads.length} leads</p></div><div className="lq-actions"><button className="lq-btn" onClick={()=>openRun(r.id)}>View results</button><button className="lq-btn" disabled={qualifying} onClick={()=>confirmDeleteRun(r.id)} aria-label={`Delete ${r.title} history`}><Trash2 size={15}/> Delete</button></div></div>)}</section>}
- {detail&&<LeadDetails lead={detail} actionsDisabled={qualifying||savingDecision} decisionError={decisionError}
+ {detail&&<LeadDetails lead={detail} actionsDisabled={qualifying||savingDecision||run?.status!=='completed'} decisionError={decisionError}
    onClose={()=>{setDecisionError('');setDetail(null);}} onApprove={()=>decideLead('Approved')} onReject={()=>decideLead('Rejected')}/>}
  {confirmation}
  </div></PanelShell>;

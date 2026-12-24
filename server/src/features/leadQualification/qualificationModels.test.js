@@ -16,6 +16,13 @@ const { AIRecommendation } = await import("../aiRecommendations/models/aiRecomme
 const { Campaign } = await import("../campaigns/campaign.model.js");
 const { DataCollectionJob, Lead } = await import("../dataEnrichment/dataEnrichment.models.js");
 
+function mockRunStorage(t, Run) {
+  let pending;
+  t.mock.method(Run, "updateMany", async () => ({}));
+  t.mock.method(Run, "create", async (data) => (pending = { ...data, _id: "qualification" }));
+  return t.mock.method(Run, "findOneAndUpdate", async (_filter, update) => ({ ...pending, ...update.$set }));
+}
+
 test("qualification records the selected model and the model that scored each lead", async (t) => {
   const runId = "123456789012345678901234";
   const qwen = "qwen2.5-coder:14b";
@@ -44,20 +51,18 @@ test("qualification records the selected model and the model that scored each le
     }
     return Response.json({ modelVersion: gemini, candidates: [{ content: { parts: [{ text: assessment }] } }] });
   });
-  const savedRun = t.mock.method(ServiceLeadQualificationRun, "create", async (data) => ({
-    toObject: () => ({ ...data, _id: "qualification" }),
-  }));
+  mockRunStorage(t, ServiceLeadQualificationRun);
 
-  await createQualificationRun("owner", "Service", { runId, leadIds: ["first", "second"], model: qwen });
+  const run = await createQualificationRun("owner", "Service", { runId, leadIds: ["first", "second"], model: qwen });
 
-  const [run] = savedRun.mock.calls[0].arguments;
   assert.equal(run.model, qwen);
   assert.deepEqual(Object.fromEntries(calls), { first: qwen, second: qwen });
-  assert.deepEqual(Object.fromEntries(run.leads.map((lead) => [lead.sourceLeadId, lead.providerModel])), { first: qwen, second: gemini });
+  assert.deepEqual(Object.fromEntries(run.leads.map((lead) => [lead.id, lead.providerModel])), { first: qwen, second: gemini });
 });
 
 test("Business Automatic prefers the model selected for its approved recommendation", async (t) => {
   const runId = "123456789012345678901234";
+  const leadId = "123456789012345678901235";
   const qwen = "qwen2.5-coder:14b";
   const gemini = "gemini-3.5-flash-lite";
   t.mock.method(LeadQualificationConfig, "findOneAndUpdate", () => ({
@@ -69,8 +74,8 @@ test("Business Automatic prefers the model selected for its approved recommendat
   t.mock.method(DataCollectionJob, "findOne", () => ({ lean: async () => ({ _id: runId, campaignId: "campaign" }) }));
   t.mock.method(Campaign, "findOne", () => ({ lean: async () => ({ _id: "campaign", name: "Laundry" }) }));
   t.mock.method(AIRecommendation, "findOne", () => ({ sort: () => ({ lean: async () => ({ requestedModel: qwen, providerModel: gemini }) }) }));
-  t.mock.method(Lead, "find", () => ({ lean: async () => [{ _id: "first", name: "First lead" }] }));
-  t.mock.method(BusinessLeadQualificationRun, "create", async (data) => ({ toObject: () => ({ ...data, _id: "qualification" }) }));
+  t.mock.method(Lead, "find", () => ({ lean: async () => [{ _id: leadId, name: "First lead" }] }));
+  mockRunStorage(t, BusinessLeadQualificationRun);
 
   const criteria = ["Campaign fit", "Audience fit", "Purchase intent", "Location relevance", "Contact completeness"];
   const assessment = JSON.stringify({ criteria: criteria.map((criterion) => ({ criterion, rating: 80, evidence: "Evidence" })), rationale: "Fit" });
@@ -80,7 +85,7 @@ test("Business Automatic prefers the model selected for its approved recommendat
     return Response.json({ model: qwen, choices: [{ message: { content: assessment } }] });
   });
 
-  const run = await createQualificationRun("owner", "Business", { runId, leadIds: ["first"], model: "auto" });
+  const run = await createQualificationRun("owner", "Business", { runId, leadIds: [leadId], model: "auto" });
   assert.equal(run.providerModel, qwen);
   assert.equal(requests.mock.callCount(), 1);
 });

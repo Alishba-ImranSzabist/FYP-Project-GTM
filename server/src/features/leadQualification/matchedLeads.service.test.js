@@ -49,17 +49,20 @@ for (const { role, Run, Pipeline, scopeKey, list, decide } of [
   assert.equal(pending.state, "Pending");
   assert.equal(writes, 0);
   const item = { key: pending.key, runId: pending.runId, expectedState: "Pending" };
-  const save = { decision: "Saved", items: [item] };
-  const [saved] = await decide(userId, contextId, save, { [pending.key]: "Responded" });
+  const save = { decision: "Saved", items: [item], expectedRevision: 0 };
+  const { leads: [saved], revision } = await decide(userId, contextId, save, { [pending.key]: "Responded" });
+  assert.equal(revision, 1);
   assert.equal(saved.state, "Saved");
   assert.equal(saved.stage, "Responded");
   assert.ok(saved.decidedAt);
   await decide(userId, contextId, save, { [pending.key]: "Responded" });
   assert.equal(writes, 1);
 
-  const [contacted] = await decide(userId, contextId, { decision: "Saved", items: [] }, { [pending.key]: "Contacted" });
+  await assert.rejects(decide(userId, contextId, { decision: "Saved", items: [], expectedRevision: 0 }, { [pending.key]: "Lost" }), { statusCode: 409 });
+  assert.equal(writes, 1);
+  const { leads: [contacted] } = await decide(userId, contextId, { decision: "Saved", items: [], expectedRevision: revision }, { [pending.key]: "Contacted" });
   assert.equal(contacted.stage, "Contacted");
-  const [retried] = await decide(userId, contextId, save, { [pending.key]: "Responded" });
+  const { leads: [retried] } = await decide(userId, contextId, save, { [pending.key]: "Responded" });
   assert.equal(retried.stage, "Contacted");
 
   runs.unshift({ _id: new Types.ObjectId(), leads: [{ ...approved, score: 88, lead: { name: "Updated lead" } }] });
@@ -72,7 +75,7 @@ for (const { role, Run, Pipeline, scopeKey, list, decide } of [
   runs.shift();
 
   const discard = { decision: "Discarded", items: [{ ...item, expectedState: "Saved" }] };
-  const [discarded] = await decide(userId, contextId, discard);
+  const { leads: [discarded] } = await decide(userId, contextId, discard);
   assert.equal(discarded.state, "Discarded");
   assert.equal(record.stages[pending.key], undefined);
 

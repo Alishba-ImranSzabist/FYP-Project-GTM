@@ -27,7 +27,9 @@ const runSchema = new Schema({
   model: { type: String, required: true },
   providerModel: { type: String, default: "" },
   style: { type: String, enum: ["conservative", "balanced", "creative"], default: "balanced" },
-  status: { type: String, enum: ["completed", "failed"], required: true },
+  status: { type: String, enum: ["running", "completed", "failed"], required: true },
+  requestId: String,
+  leaseUntil: Date,
   hiddenFromHistory: { type: Boolean, default: false },
   errorMessage: { type: String, default: "" },
   leads: { type: [leadResultSchema], default: [] },
@@ -37,6 +39,8 @@ const runSchema = new Schema({
 }, { timestamps: true });
 runSchema.index({ userId: 1, role: 1, createdAt: -1 });
 runSchema.index({ userId: 1, role: 1, contextId: 1 });
+runSchema.index({ userId: 1, requestId: 1 }, { unique: true, partialFilterExpression: { requestId: { $type: "string" } } });
+runSchema.index({ userId: 1, status: 1 }, { unique: true, partialFilterExpression: { status: "running" } });
 
 const criteriaSchema = new Schema({
   key: { type: String, unique: true, default: "default" },
